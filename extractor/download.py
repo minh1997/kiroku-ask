@@ -1,8 +1,5 @@
-"""Download the audio track of a YouTube video with yt-dlp.
-
-Only the audio is downloaded (much smaller and faster than the video), since this is used
-for transcription. To OCR the screen or build the scene log, download the full video
-yourself and run ingest_video.py on it.
+"""Download a YouTube video with yt-dlp: only the audio for transcription (much smaller and
+faster), only the picture for the visual scene log.
 """
 
 from __future__ import annotations
@@ -35,10 +32,20 @@ def _iso_utc(ts) -> str | None:
 
 def fetch_audio(url: str, out_dir: Path) -> tuple[Path, dict]:
     """Download the best audio stream into out_dir. Return (file, metadata)."""
+    return _fetch(url, out_dir, "bestaudio/best")
+
+
+def fetch_video(url: str, out_dir: Path, height: int = 720) -> tuple[Path, dict]:
+    """Download the picture (no sound) at up to the given height. Return (file, metadata)."""
+    return _fetch(url, out_dir, f"bv*[height<={height}][vcodec^=avc1]/bv*[height<={height}]/"
+                                f"b[height<={height}]/bv*/b")
+
+
+def _fetch(url: str, out_dir: Path, fmt: str) -> tuple[Path, dict]:
     import yt_dlp  # type: ignore
 
     opts = {
-        "format": "bestaudio/best",
+        "format": fmt,
         "outtmpl": str(out_dir / "%(id)s.%(ext)s"),
         "noplaylist": True,
         "quiet": True,

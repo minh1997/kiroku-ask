@@ -87,7 +87,7 @@ def transcribe(audio: Path, backend: str, model: str | None, language: str = "vi
     runs = mixed_language.plan_runs(pcm, langs, detect)
     print(f"  {len(runs)} stretches of speech in " + "/".join(langs), flush=True)
     out = []
-    for start, end, lang in runs:
+    for i, (start, end, lang) in enumerate(runs, 1):
         for seg in run(mixed_language.to_float(pcm, start, end), lang):
             # Whisper pads clips to 30 s, so its last timestamp can run past the clip
             out.append({
@@ -95,6 +95,8 @@ def transcribe(audio: Path, backend: str, model: str | None, language: str = "vi
                 "end": min(start + seg["end"], end),
                 "text": seg["text"],
             })
+        if i % 5 == 0 or i == len(runs):
+            print(f"  transcribed {i}/{len(runs)} stretches, up to {end:.0f}s", flush=True)
     return out
 
 

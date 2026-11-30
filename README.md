@@ -21,12 +21,13 @@ kiroku-ask/
 │   └── 03-local-video.sql      # screen_text (OCR) + columns for videos ingested from files
 ├── workflows/
 │   ├── 1-ingest-and-summarize.json   # YouTube: link → transcript + summary
-│   ├── 2-qa-chat.json                # Q&A chat (8 Postgres tools + segment re-watch)
+│   ├── 2-qa-chat.json                # Q&A chat (9 Postgres tools + segment re-watch)
 │   ├── 3-visual-analysis.json        # YouTube: Gemini watches the video → scene log + links
-│   └── 4-ingest-local-transcription.json  # YouTube link or file path → local Whisper → summary
+│   ├── 4-ingest-local-transcription.json  # YouTube link or file path → local Whisper → summary
+│   └── 5-visual-analysis-gateway.json     # video → frames → vision model behind a gateway → scene log + links
 └── extractor/                  # RUNS ON YOUR MACHINE: ingest video files (NVIDIA GPU / Apple Silicon)
     ├── ingest_video.py         # one command: transcript + summary + OCR + scene log
-    ├── transcribe_server.py    # local Whisper service that workflow 4 calls
+    ├── transcribe_server.py    # local service that workflows 4 and 5 call
     └── README.md               # per-platform setup
 ```
 
@@ -41,7 +42,7 @@ kiroku-ask/
 | Works with private videos | No | Yes |
 | Must wait for YouTube processing | Yes (~30–60 minutes after the stream ends) | No |
 
-**Workflow 4** sits in between: an n8n form like workflow 1, but the transcript is made by Whisper **on your own machine** (`extractor/transcribe_server.py`, Metal on Apple Silicon, CUDA on NVIDIA). It accepts a YouTube link (only the audio is downloaded, with yt-dlp) or the path of a video file on that machine. If the local service is not running, YouTube links fall back to Supadata automatically.
+**Workflow 4** sits in between: an n8n form like workflow 1, but the transcript is made by Whisper **on your own machine** (`extractor/transcribe_server.py`, Metal on Apple Silicon, CUDA on NVIDIA). It accepts a YouTube link (only the audio is downloaded, with yt-dlp) or the path of a video file on that machine. Nothing is sent to a cloud transcription service: if the local service is not running or fails, the workflow stops and says why.
 
 One Postgres container holds 2 databases:
 
@@ -144,8 +145,8 @@ A tunnel drop does not lose work: `ingest_video.py` only opens a Postgres connec
 
 | Service | Where to get it | Notes |
 |---|---|---|
-| Supadata | supadata.ai → Dashboard → API key | The free plan has 100 credits/month. Videos without captions are transcribed by AI (costs more credits). |
-| YouTube Data API v3 | Google Cloud Console → enable *YouTube Data API v3* → Credentials → API key | Free; used for the title and the **actual stream start time**. Optional if you always enter the date in the form. |
+| Supadata | supadata.ai → Dashboard → API key | Only for workflow 1; not needed if you ingest with workflow 4. The free plan has 100 credits/month. Videos without captions are transcribed by AI (costs more credits). |
+| YouTube Data API v3 | Google Cloud Console → enable *YouTube Data API v3* → Credentials → API key | Only for workflow 1. Free; used for the title and the **actual stream start time**. Optional if you always enter the date in the form. |
 | OpenAI | platform.openai.com | Can be swapped for Gemini/Claude (see section 6). |
 | Gemini | aistudio.google.com → Get API key | Used by workflow 3, the `rewatch_segment` tool and the extractor. With YouTube links it can only see **public** videos. |
 
@@ -176,7 +177,7 @@ Workflows → **Import from File** → pick each file in `workflows/`, then assi
 **Workflow 2 – Q&A chat**
 
 - `Assistant model` → OpenAI
-- 8 Postgres tools → Postgres livestream (**read**): `find_by_date`, `find_by_title`, `read_transcript`, `list_recent`, `search_scenes`, `read_scene_log`, `search_screen_text`, `list_links`
+- 9 Postgres tools → Postgres livestream (**read**): `find_by_date`, `find_by_title`, `read_transcript`, `list_recent`, `search_scenes`, `read_scene_log`, `read_moment`, `search_screen_text`, `list_links`
 - `rewatch_segment` → Gemini (public YouTube videos only)
 
 **Workflow 3 – Visual analysis**
@@ -188,10 +189,14 @@ Workflows → **Import from File** → pick each file in `workflows/`, then assi
 
 - `Section summary model`, `Overall summary model` → OpenAI
 - `Save to Postgres` → Postgres livestream (**write**)
-- Only for the Supadata fallback: `YouTube: video details` → YouTube API key, `Supadata: …` → Supadata
 - The local nodes need no credential. They call `http://host.docker.internal:8765` (set in the *Prepare input* node).
 
-Set the workflows you use to **Active**. Workflow 4 needs n8n and the transcription service on the same machine; on a VPS it can only use the Supadata fallback (unless you forward the service's port to the VPS).
+**Workflow 5 – Visual analysis with gateway**
+
+- `Look up video`, `Save scenes & links` → Postgres livestream (**write**)
+- The gateway is configured on the machine running the service, not in n8n: see `extractor/README.md`.
+
+Set the workflows you use to **Active**. Workflow 4 needs n8n and the transcription service on the same machine; on a VPS it only works if you forward the service's port to the VPS.
 
 ## 5. Usage
 
@@ -209,13 +214,20 @@ cd extractor && source .venv/bin/activate
 python transcribe_server.py      # http://127.0.0.1:8765, mlx-whisper on a Mac
 ```
 
-Then open the workflow 4 form, choose the language actually spoken (`vi`, `en`, `ja`, or `ja+en` for videos that switch between Japanese and English) and paste a YouTube link, or a file path on that machine such as `~/Movies/live.mp4`. n8n checks on the job every 15 seconds (for up to 2 hours). How long transcription takes depends on the chip and the Whisper model; `whisper-large-v3-turbo` is several times faster than `large-v3`. The summary and the save to Postgres are the same as workflow 1. Run `ingest_video.py` afterwards if you also want OCR or the scene log for a file.
+Then open the workflow 4 form, choose the language actually spoken (`vi`, `en`, `ja`, or `ja+en` for videos that switch between Japanese and English) and paste a YouTube link, or a file path on that machine such as `~/Movies/live.mp4`. n8n checks on the job every 15 seconds (for up to 6 hours). How long transcription takes depends on the chip and the Whisper model; `whisper-large-v3-turbo` is several times faster than `large-v3`. The summary and the save to Postgres are the same as workflow 1. Run `ingest_video.py` afterwards if you also want OCR or the scene log for a file.
 
 **Visual analysis** (after ingesting with workflow 1 or 4): open the workflow 3 form → paste the same link.
 
 - Gemini watches the video in 10-minute chunks, 1 frame per second, with audio.
 - It writes a **scene log** (each time the picture changes: slide change, a web page opened, a change of clothes, a product held up…) with colours and on-screen text, plus a **list of links** seen on screen or read out loud.
 - A 2-hour stream takes about 10–30 minutes. Re-running replaces the previous Gemini data; links found by OCR are kept.
+
+**Visual analysis without Gemini (workflow 5):** the same scene log, made by a vision model behind an OpenAI-compatible gateway (default `codex/gpt-5.6-sol` at `http://127.0.0.1:20128/v1`). Start `transcribe_server.py`, ingest the video first, then paste the same link or file path into the workflow 5 form.
+
+- Works with local files and YouTube links. Only still frames are sent to the gateway (which may forward them to a cloud provider); the model sees no motion and hears no sound.
+- At most one frame every 3 seconds, so timestamps can be off by about 3 seconds and shorter shots can be missed. Very small text can be misread.
+- Measured on a fast-cut 720p video: about 25,000 tokens and 1 minute per minute of video at **High** detail. Videos that change less need fewer frames.
+- Workflows 3 and 5 write to the same place: the last one run for a video wins.
 
 **Ingest a local video file** (PC with an NVIDIA GPU or Apple Silicon Mac): see `extractor/README.md`. One command does all 4 steps:
 
@@ -230,6 +242,7 @@ python ingest_video.py ~/videos/live-10-11.mp4 --date 2026-11-10 --title "Live 1
 - "Did the lipstick stream mention the price?" → lookup by **title**, then read the transcript
 - "When does the red shirt appear?" / "What product is she holding?" / "How many people are there?" → search the scene log
 - "What price is on the slide?" / "What is the discount code?" → search the OCR text (character-exact)
+- "What does he say about Final Cut, and what is on screen at that moment?" → speech and picture of the same time range, side by side (`read_moment`)
 - "Which links were opened in this video?" → list links, times and source (screen or speech)
 - "Which videos are there recently?"
 
@@ -268,15 +281,21 @@ If you need it later, switch the Docker image to `pgvector/pgvector`, add a vect
 | `Video ... is not in the livestreams table yet` (workflow 3) | Ingest the video with workflow 1 first. |
 | Gemini error / `returned nothing` | The video is private or unlisted, wrong API key, or the free tier's 8 hours/day limit was reached. |
 | `invalid JSON (finishReason=MAX_TOKENS)` | Too many scenes in a chunk → lower `CHUNK_SECONDS` to 300. |
-| The agent says the stream has no visual analysis | Run workflow 3 (YouTube video) or `ingest_video.py` (file) for that video. |
+| The agent says the stream has no visual analysis | Run workflow 3 (YouTube video), workflow 5 or `ingest_video.py` (file) for that video. |
 | `extractor` cannot connect to Postgres | Is the SSH tunnel still running? Does `PG_DSN` use the tunnel's local port (`5433`)? Try `psql "$PG_DSN" -c 'select 1'`. |
 | Workflow 3 says `column "produced_by" does not exist` | The database is missing migration 03 — run the commands in section 1. |
 | n8n is not reachable on the domain | Does DNS point at the VPS, are ports 80/443 open, did you start with `--profile https`? See `docker compose logs caddy`. |
 | Workflow 4: `the service is not reachable at http://host.docker.internal:8765` | `transcribe_server.py` is not running, or listens on another port. Check `curl localhost:8765/health`. On Linux, start it with `--host 172.17.0.1`. |
+| Workflow 5: `the service returned no scenes` | The service is running older code: stop it (Ctrl+C) and start it again. |
+| Workflow 5: `Vision model ... failed` | The gateway is not running, requires a key (`VISION_API_KEY`) or does not know the model (`VISION_MODEL`). Set them in the terminal before starting `transcribe_server.py`. |
+| Workflow 5: `Video not found in the database` | Ingest the video first, and enter the same link or file path. |
 | Workflow 4: `File not found on the machine running the transcription service` | The path is resolved on the machine running the service, not inside Docker. Use an absolute path (`~/...` works). |
 | Workflow 4: `Unsupported language: ja+en` | The transcription service is running older code. Stop it (Ctrl+C) and start it again. |
 | Parts of the transcript are missing or make no sense | The wrong language was chosen, or the video mixes languages → ingest it again with the right one (`ja+en` for Japanese and English). |
-| Workflow 4: `still running after 2 hours` | Very long video or a slow CPU-only backend. Raise the `480` limit in *Local job finished?* or use a smaller Whisper model. |
+| Workflow 4: `Rate limit reached` / `at capacity` while summarizing | Sections are summarized one at a time; failed ones are tried again every minute, up to 20 rounds. If it still fails, run the workflow again later with the same link and language: the transcript is kept on disk, only the summary is redone. |
+| Workflow 4: `Could not summarize section ...` | A permanent error (wrong key, unknown model). Fix the model node, then run the workflow again; the transcript is kept. |
+| Workflow 4: `still active after 6 hours` (or `still queued`) | Very long video, a slow CPU-only backend, or other jobs ahead in the queue. Raise the `1440` limit in *Local job finished?* or use a smaller Whisper model. |
+| Workflow 4: `the service was restarted while the job was running` | Jobs live in the service's memory. Run the workflow again. |
 | The agent does not use `search_screen_text` | That video has no OCR data (`ocr_at` is empty) — run `ingest_video.py`. |
 | A tool returns nothing although data exists | Check the `stream_date` column (Vietnam time) — a 6 a.m. stream in Vietnam is the previous day in UTC; the workflow converts this automatically. |
 

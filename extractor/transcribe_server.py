@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""kiroku-ask local transcription service, called by n8n workflow 4.
+"""kiroku-ask local service, called by n8n workflows 4 (transcription) and 5 (scene log).
 
 Runs natively on your machine (not in Docker) so Whisper can use the GPU: Metal on an
 Apple Silicon Mac via mlx-whisper, CUDA on an NVIDIA PC via faster-whisper. n8n, inside
@@ -12,19 +12,26 @@ API (JSON):
     GET  /health      -> {"status": "ok", "backend": ..., "model": ..., "queued": n}
     POST /jobs        {"source": "<YouTube URL or file path>", "language": "vi" | "en" | "ja" | "ja+en"}
                       -> 202 {"job_id": ..., "status": "queued"}
+    POST /jobs        {"task": "visual", "source": ..., "title": ..., "detail": "high" | "low"}
+                      scene log from still frames, see vision.py; the job result has
+                      "scenes", "links" and "vision_model" instead of "content" and "lang"
     GET  /jobs/<id>   -> {"job_id", "status": queued|active|completed|failed, "error",
                           "lang", "content": [{"text", "offset", "duration"}], "video": {...}}
 
 "content" uses the same shape as the Supadata transcript API (offset/duration in
 milliseconds), so the workflow handles both sources with the same code. Jobs run one at a
-time (a single GPU) and live in memory: restarting the service forgets them.
+time (a single GPU) and live in memory: restarting the service forgets them. Finished transcripts
+are also kept on disk, so running a workflow again after a later step failed (a rate limit
+while summarizing, say) does not transcribe again. Delete the folder to start afresh.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
+import os
 import queue
 import re
 import sys
@@ -39,8 +46,12 @@ from pathlib import Path
 import asr
 import download
 import util
+import vision
 
 KEEP_FINISHED_JOBS = 50
+
+CACHE_DIR = Path(os.environ.get("KIROKU_CACHE_DIR") or "~/.cache/kiroku-ask/transcripts").expanduser()
+CACHE_VERSION = 1  # raise it when a code change makes old transcripts obsolete
 
 
 class JobStore:
@@ -49,12 +60,12 @@ class JobStore:
         self.lock = threading.Lock()
         self.queue: queue.Queue[str] = queue.Queue()
 
-    def add(self, source: str, language: str) -> dict:
+    def add(self, source: str, **fields) -> dict:
         job = {
             "job_id": uuid.uuid4().hex,
             "status": "queued",
             "source": source,
-            "language": language,
+            **fields,
             "created_at": time.time(),
             "error": None,
         }
@@ -105,9 +116,43 @@ def resolve_source(source: str) -> tuple[str, str]:
     return "file", str(path.resolve())
 
 
+def cache_file(kind: str, source: str, language: str, backend: str, model: str | None) -> Path:
+    """Where the transcript of this source, made with these settings, is kept."""
+    parts = [CACHE_VERSION, kind, source, "+".join(asr.parse_languages(language)),
+             backend, model or asr.default_model(backend, language)]
+    if kind == "file":  # a changed file is a different recording
+        st = Path(source).stat()
+        parts += [st.st_size, st.st_mtime_ns]
+    return CACHE_DIR / (hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32] + ".json")
+
+
+def read_cache(path: Path) -> dict | None:
+    try:
+        result = json.loads(path.read_text(encoding="utf-8"))
+        return result if result["content"] and result["video"]["video_id"] else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def write_cache(path: Path, result: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as e:  # the cache is a convenience: never fail a job over it
+        print(f"  ! could not save the transcript to {path}: {e}", flush=True)
+
+
 def run_job(job: dict, backend: str, model: str | None) -> dict:
     """Download (if needed), extract audio, transcribe. Return the job result fields."""
     kind, source = resolve_source(job["source"])
+    cached = cache_file(kind, source, job["language"], backend, model)
+    result = read_cache(cached)
+    if result:
+        print(f"[{job['job_id'][:8]}] already transcribed, using {cached}", flush=True)
+        return result
+
     with tempfile.TemporaryDirectory(prefix="kiroku_") as tmp:
         tmp_dir = Path(tmp)
         if kind == "youtube":
@@ -149,8 +194,27 @@ def run_job(job: dict, backend: str, model: str | None) -> dict:
         })
     if not content:
         raise ValueError("No speech was transcribed (silent audio or wrong language?).")
-    return {"content": content, "lang": job["language"], "video": video,
-            "transcriber": f"{backend}:{model or asr.default_model(backend, job['language'])}"}
+    result = {"content": content, "lang": job["language"], "video": video,
+              "transcriber": f"{backend}:{model or asr.default_model(backend, job['language'])}"}
+    write_cache(cached, result)
+    return result
+
+
+def run_visual_job(job: dict, progress) -> dict:
+    """Download the picture (if needed) and describe it. Return the job result fields."""
+    kind, source = resolve_source(job["source"])
+    with tempfile.TemporaryDirectory(prefix="kiroku_") as tmp:
+        if kind == "youtube":
+            print(f"[{job['job_id'][:8]}] downloading video: {source}", flush=True)
+            media, meta = download.fetch_video(source, Path(tmp), vision.HEIGHTS[job["detail"]])
+            title = job["title"] or meta["title"]
+        else:
+            media = Path(source)
+            title = job["title"] or media.stem
+        total = util.probe_duration(media)
+        print(f"[{job['job_id'][:8]}] describing {total}s with {vision.model_name()}", flush=True)
+        scenes, links = vision.scene_log(media, total, title, job["detail"], progress)
+    return {"scenes": scenes, "links": links, "vision_model": vision.model_name()}
 
 
 def worker(store: JobStore, backend: str, model: str | None) -> None:
@@ -162,9 +226,13 @@ def worker(store: JobStore, backend: str, model: str | None) -> None:
         store.update(job_id, status="active", started_at=time.time())
         t0 = time.time()
         try:
-            result = run_job(job, backend, model)
+            if job["task"] == "visual":
+                result = run_visual_job(
+                    job, lambda i, n: store.update(job_id, progress=f"{i}/{n}"))
+            else:
+                result = run_job(job, backend, model)
             store.update(job_id, status="completed", finished_at=time.time(), **result)
-            print(f"[{job_id[:8]}] done: {len(result['content'])} segments "
+            print(f"[{job_id[:8]}] done: {len(result.get('content') or result.get('scenes'))} segments "
                   f"in {time.time() - t0:.0f}s", flush=True)
         except Exception as e:  # report every failure to n8n instead of crashing the worker
             traceback.print_exc()
@@ -209,9 +277,16 @@ def make_handler(store: JobStore, backend: str, model: str | None):
                 language = str(body.get("language") or "vi")
                 resolve_source(source)  # fail fast on a bad link, a missing file or language
                 asr.parse_languages(language)
+                task = str(body.get("task") or "transcribe")
+                detail = str(body.get("detail") or "high")
+                if task not in ("transcribe", "visual"):
+                    raise ValueError(f"Unknown task: {task!r} (expected transcribe or visual)")
+                if detail not in vision.HEIGHTS:
+                    raise ValueError(f"Unknown detail: {detail!r} (expected high or low)")
             except (ValueError, json.JSONDecodeError) as e:
                 return self._send(400, {"error": str(e)})
-            job = store.add(source, language)
+            job = store.add(source, task=task, language=language, detail=detail,
+                            title=str(body.get("title") or ""))
             print(f"[{job['job_id'][:8]}] queued: {source}", flush=True)
             self._send(202, {"job_id": job["job_id"], "status": job["status"]})
 

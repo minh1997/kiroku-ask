@@ -118,10 +118,13 @@ python transcribe_server.py                    # listens on 127.0.0.1:8765
 python transcribe_server.py --whisper-model mlx-community/whisper-large-v3-turbo   # faster on a Mac
 ```
 
-Keep it running while you use workflow 4. It needs no database access and no API key: it takes a YouTube link (downloads only the audio with yt-dlp) or a file path on this machine, runs Whisper, and returns the segments; n8n does the summary and writes to Postgres. Jobs run one at a time and are kept in memory only, so restarting the service forgets them.
+The same service also makes the scene log for workflow 5 (see below).
+
+Keep it running while you use workflow 4. It needs no database access and no API key: it takes a YouTube link (downloads only the audio with yt-dlp) or a file path on this machine, runs Whisper, and returns the segments; n8n does the summary and writes to Postgres. Jobs run one at a time and are kept in memory only, so restarting the service forgets unfinished ones.
 
 - The first job downloads the Whisper model (about 3 GB for large-v3).
 - n8n in Docker Desktop (Mac/Windows) reaches the service at `http://host.docker.internal:8765`. On Linux, `docker-compose.yml` maps that name to the host; start the service with `--host 172.17.0.1` (the Docker bridge address) so containers can reach it, and never with `0.0.0.0` on a machine exposed to the Internet.
+- Finished transcripts are kept in `~/.cache/kiroku-ask/transcripts` (change it with `KIROKU_CACHE_DIR`). Running workflow 4 again with the same video, language and Whisper model reuses them instead of transcribing again. Delete the folder to transcribe afresh; a file that changed is transcribed again by itself.
 - Check it: `curl localhost:8765/health`.
 
 | Option | Default | Notes |
@@ -129,6 +132,20 @@ Keep it running while you use workflow 4. It needs no database access and no API
 | `--asr` | `auto` | `mlx-whisper` on Apple Silicon, `faster-whisper` elsewhere |
 | `--whisper-model` | see `--whisper-model` above | |
 | `--host`, `--port` | `127.0.0.1`, `8765` | If you change the port, also change `LOCAL_ASR_URL` in the *Prepare input* node of workflow 4 |
+
+### Scene log with a vision model (workflow 5)
+
+For workflow 5 the service downloads the picture (or reads the file), extracts frames, keeps those that changed and sends them in groups of 10 to a vision model behind an OpenAI-compatible API (`vision.py`). Configure it in the terminal before starting the service:
+
+| Variable | Default | Notes |
+|---|---|---|
+| `VISION_BASE_URL` | `http://127.0.0.1:20128/v1` | The service runs on the host, so this is `127.0.0.1`, not `host.docker.internal` |
+| `VISION_MODEL` | `codex/gpt-5.6-sol` | Must accept images |
+| `VISION_API_KEY` | | Only if the gateway requires one |
+
+The command line can do the same: `python ingest_video.py video.mp4 --asr none --ocr none --visual gateway`.
+
+Jobs share one queue, so a transcription waits while a scene log is being made.
 
 ## 7. Languages and mixed-language videos
 

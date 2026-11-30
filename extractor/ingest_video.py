@@ -28,6 +28,7 @@ import db
 import frames
 import gemini
 import util
+import vision
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,8 +48,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--whisper-model", help="Whisper model name (default: see asr.DEFAULT_MODELS)")
     p.add_argument("--ocr", default="auto", choices=["auto", "paddleocr", "easyocr", "none"],
                    help="OCR engine for on-screen text")
-    p.add_argument("--visual", default="gemini", choices=["gemini", "none"],
-                   help="Write the visual scene log with Gemini")
+    p.add_argument("--visual", default="gemini", choices=["gemini", "gateway", "none"],
+                   help="Write the visual scene log: gemini watches the uploaded video, gateway "
+                        "sends still frames to an OpenAI-compatible API (see vision.py)")
     p.add_argument("--no-summary", dest="summary", action="store_false",
                    help="Skip summarizing the transcript with Gemini")
 
@@ -58,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--scene-chunk-seconds", type=int, default=600,
                    help="Length of each chunk sent to Gemini, in seconds. Lower it on MAX_TOKENS errors.")
     p.add_argument("--resolution", default="high", choices=["high", "low"],
-                   help="Resolution Gemini watches the video at. 'high' reads small text and links.")
+                   help="Resolution of the video or frames the model sees. 'high' reads small text and links.")
     args = p.parse_args(argv)
 
     video: Path = args.video.expanduser()
@@ -142,7 +144,12 @@ def main(argv: list[str] | None = None) -> int:
         print("\n[3/4] Skipping OCR.")
 
     # ---------------------------------------------------- Visual scene log
-    if args.visual != "none":
+    if args.visual == "gateway":
+        print(f"\n[4/4] Writing the visual scene log ({vision.model_name()})...")
+        scenes, links = vision.scene_log(video, total_seconds, title, args.resolution)
+        db.write_step("scene log", lambda conn: db.save_scenes(conn, video_id, scenes, links))
+        print(f"  Saved {len(scenes)} scenes and {len(links)} links.")
+    elif args.visual == "gemini":
         print("\n[4/4] Writing the visual scene log (Gemini)...")
         uri, mime = gemini.upload(video)
         try:

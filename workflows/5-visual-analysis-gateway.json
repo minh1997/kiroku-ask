@@ -1,0 +1,416 @@
+{
+  "name": "kiroku-ask 5 - Visual analysis with gateway",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Visual analysis (frames + vision model)",
+        "formDescription": "The video must already be ingested (workflow 1 or 4, or ingest_video.py). The service on your machine extracts still frames and has a vision model describe them.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "YouTube URL or file path",
+              "placeholder": "The same link or path the video was ingested with",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Detail",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "High (reads small text)"
+                  },
+                  {
+                    "option": "Low (about half the tokens)"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "formSubmittedText": "Received! The frames are being described in the background. Check progress under Executions in n8n."
+            }
+          }
+        }
+      },
+      "id": "03dc9e7d-b1f3-4320-af41-74181eaa2f04",
+      "name": "Visual analysis form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "11ccb520-abd6-4545-ab25-26bb83ebcd3a"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Address of transcribe_server.py running natively on this machine (see extractor/README.md)\nconst LOCAL_URL = 'http://host.docker.internal:8765';\n\nconst form = $('Visual analysis form').first().json;\nconst raw = String(form['YouTube URL or file path'] || '').trim();\nif (!raw) throw new Error('Enter a YouTube link or a file path.');\n\nlet videoId = '';\nif (/^https?:\\/\\//i.test(raw) || /^[A-Za-z0-9_-]{11}$/.test(raw)) {\n  const m = raw.match(/(?:[?&]v=|\\/live\\/|\\/shorts\\/|\\/embed\\/|youtu\\.be\\/)([A-Za-z0-9_-]{11})/)\n    || raw.match(/^([A-Za-z0-9_-]{11})$/);\n  if (!m) throw new Error('Could not find a YouTube video ID in: ' + raw);\n  videoId = m[1];\n} else if (!/^[~\\/]/.test(raw) && !/^[A-Za-z]:\\\\/.test(raw)) {\n  throw new Error('Enter a YouTube link or a full file path (starting with / or ~/), got: ' + raw);\n}\n\nreturn [{ json: {\n  raw,\n  video_id: videoId,\n  // The database stores absolute paths; \"~/Movies/x.mp4\" is matched by its ending\n  file_path: !videoId && !raw.startsWith('~') ? raw : '',\n  path_ending: !videoId && raw.startsWith('~/') ? raw.slice(1) : '',\n  detail: String(form['Detail'] || '').startsWith('Low') ? 'low' : 'high',\n  local_url: LOCAL_URL,\n} }];\n"
+      },
+      "id": "435f1ed8-6ddd-4da8-8655-5f630d3c9a80",
+      "name": "Prepare input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT video_id, title, url, file_path\nFROM livestreams\nWHERE ($1 <> '' AND video_id = $1)\n   OR ($2 <> '' AND normalize(file_path) = normalize($2))\n   OR ($3 <> '' AND right(normalize(file_path), length(normalize($3))) = normalize($3));",
+        "options": {
+          "queryReplacement": "={{ [ $json.video_id, $json.file_path, $json.path_ending ] }}"
+        }
+      },
+      "id": "8515c394-821e-41e9-8276-7f66f0c6bf87",
+      "name": "Look up video",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        300
+      ],
+      "alwaysOutputData": true,
+      "notes": "Credential: Postgres livestream (write, livestream_app)."
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $('Prepare input').first().json;\nconst rows = $input.all().map((i) => i.json).filter((r) => r.video_id);\nif (rows.length === 0) {\n  throw new Error(`Video not found in the database: ${input.raw}. Ingest it first with workflow 4 (or 1).`);\n}\nif (rows.length > 1) {\n  throw new Error('Several videos match, enter the full path: ' + rows.map((r) => r.file_path).join(', '));\n}\nconst row = rows[0];\nreturn [{ json: {\n  video_id: row.video_id,\n  title: row.title || '',\n  // A YouTube link was entered: use it, even if a file path is stored as well\n  source: input.video_id ? (row.url || `https://www.youtube.com/watch?v=${input.video_id}`) : row.file_path,\n  detail: input.detail,\n  local_url: input.local_url,\n} }];\n"
+      },
+      "id": "2161c477-6326-427e-a433-14ac39ba3a9b",
+      "name": "Choose source",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.local_url }}/jobs",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ task: 'visual', source: $json.source, title: $json.title, detail: $json.detail }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "cd1699b9-9d26-42f2-85d4-36066dab5818",
+      "name": "Local: start visual analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        300
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "amount": 15,
+        "unit": "seconds"
+      },
+      "id": "ea3f0bc9-99db-4447-9148-35209d2c14f5",
+      "name": "Wait 15 seconds",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        140
+      ],
+      "webhookId": "b3b07e7d-13f9-42b9-a7b0-b5bab3e62693"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Choose source').first().json.local_url }}/jobs/{{ $('Local: start visual analysis').first().json.job_id }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "3ef70297-4e3f-476d-9b23-add47cf44740",
+      "name": "Local: check job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        140
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f148bd92-8daf-48d1-9ce0-e5e3b3216603",
+              "leftValue": "={{ ['completed', 'failed'].includes($json.status) || !!$json.error || $runIndex >= 960 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "aa73dbda-cf91-461f-abcf-4b5a96fdb2f6",
+      "name": "Job finished?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e2778509-6211-421a-aa8e-62c866993530",
+              "leftValue": "={{ $json.status === 'completed' && Array.isArray($json.scenes) && $json.scenes.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "91214015-c15a-4f25-b9f1-5b8fab551944",
+      "name": "Scenes OK?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $input.first().json;\nreturn [{ json: {\n  video_id: $('Choose source').first().json.video_id,\n  scenes: JSON.stringify(job.scenes),\n  links: JSON.stringify(job.links || []),\n} }];\n"
+      },
+      "id": "cf5e736c-1ecc-47fc-8e52-4d889c88790e",
+      "name": "Prepare record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH delete_scenes AS (\n  DELETE FROM video_scenes WHERE video_id = $1\n), delete_links AS (\n  DELETE FROM video_links WHERE video_id = $1 AND produced_by = 'gemini'\n), insert_scenes AS (\n  INSERT INTO video_scenes (video_id, start_sec, end_sec, description, on_screen_text, keywords)\n  SELECT $1, x.start_sec, x.end_sec, x.description, x.on_screen_text, x.keywords\n  FROM jsonb_to_recordset($2::jsonb)\n       AS x(start_sec int, end_sec int, description text, on_screen_text text, keywords text)\n  RETURNING 1\n), insert_links AS (\n  INSERT INTO video_links (video_id, at_sec, url, source, context, produced_by)\n  SELECT $1, x.at_sec, x.url, x.source, x.context, 'gemini'\n  FROM jsonb_to_recordset($3::jsonb)\n       AS x(at_sec int, url text, source text, context text)\n  RETURNING 1\n), mark_done AS (\n  UPDATE livestreams SET visual_analyzed_at = now() WHERE video_id = $1\n  RETURNING 1\n)\nSELECT $1 AS video_id,\n       (SELECT count(*) FROM insert_scenes) AS scene_count,\n       (SELECT count(*) FROM insert_links) AS link_count;",
+        "options": {
+          "queryReplacement": "={{ [ $json.video_id, $json.scenes, $json.links ] }}"
+        }
+      },
+      "id": "247b545a-b355-4445-b4d6-592f7b3dfafe",
+      "name": "Save scenes & links",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2200,
+        140
+      ],
+      "notes": "Credential: Postgres livestream (write, livestream_app). produced_by 'gemini' = the visual step, so workflows 3 and 5 replace each other's data and OCR links are kept."
+    },
+    {
+      "parameters": {
+        "errorMessage": "=Visual analysis failed: {{ (() => { const e = $('Job finished?').isExecuted ? $('Job finished?').last().json : $('Local: start visual analysis').first().json; if (e.status === 'queued' || e.status === 'active') return 'still running after 4 hours (' + (e.progress || 'not started') + ').'; if (e.status === 'completed') return 'the service returned no scenes. It is probably running older code: stop it and start transcribe_server.py again.'; const err = e.error; const msg = String((err && (err.description || err.message)) || err || JSON.stringify(e)).slice(0, 500); if (/host\\.docker\\.internal|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ECONNRESET/.test(msg) && !/Vision model/.test(msg)) return 'the service is not reachable at ' + $('Choose source').first().json.local_url + '. Start it on this machine with: python extractor/transcribe_server.py'; return msg.replace(/ECONNREFUSED/g, 'connection refused'); })() }}"
+      },
+      "id": "b8716cbc-cbb5-43ff-8dd1-aac10914ca1d",
+      "name": "Stop: visual analysis failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Visual analysis with a vision model behind a gateway\n1. Ingest the video first (workflow 4 or 1) and start `python extractor/transcribe_server.py` on this machine.\n2. The service downloads the picture (YouTube) or reads the file, extracts frames and sends them in groups of 10 to the model in `VISION_MODEL` (default `codex/gpt-5.6-sol`) at `VISION_BASE_URL` (default `http://127.0.0.1:20128/v1`).\n3. The scene log replaces the previous one in `video_scenes`; the chat (workflow 2) reads it. Links found by OCR are kept.\n\nWorkflow 3 does the same with Gemini watching the YouTube link.\n\n**Credential:** Postgres (livestream_app) on both Postgres nodes.",
+        "height": 340,
+        "width": 600
+      },
+      "id": "1ebea35e-8a2c-4869-a358-d64ab103380d",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -260
+      ]
+    }
+  ],
+  "connections": {
+    "Visual analysis form": {
+      "main": [
+        [
+          {
+            "node": "Prepare input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare input": {
+      "main": [
+        [
+          {
+            "node": "Look up video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Look up video": {
+      "main": [
+        [
+          {
+            "node": "Choose source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose source": {
+      "main": [
+        [
+          {
+            "node": "Local: start visual analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Local: start visual analysis": {
+      "main": [
+        [
+          {
+            "node": "Wait 15 seconds",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: visual analysis failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 15 seconds": {
+      "main": [
+        [
+          {
+            "node": "Local: check job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Local: check job": {
+      "main": [
+        [
+          {
+            "node": "Job finished?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Job finished?": {
+      "main": [
+        [
+          {
+            "node": "Scenes OK?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 15 seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scenes OK?": {
+      "main": [
+        [
+          {
+            "node": "Prepare record",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: visual analysis failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare record": {
+      "main": [
+        [
+          {
+            "node": "Save scenes & links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Ho_Chi_Minh"
+  },
+  "pinData": {}
+}
