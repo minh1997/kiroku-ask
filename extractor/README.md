@@ -97,9 +97,9 @@ python ingest_video.py video.mp4 --asr none --visual none                # redo 
 | Option | Default | Notes |
 |---|---|---|
 | `--asr` | `auto` | `mlx-whisper` on Apple Silicon, `faster-whisper` elsewhere. `gemini` if Whisper will not install, `none` to skip |
-| `--whisper-model` | `kiendt/PhoWhisper-large-ct2` (faster-whisper), `mlx-community/whisper-large-v3-mlx` (mlx-whisper) | PhoWhisper is VinAI's Whisper fine-tuned for Vietnamese. `mlx-community/whisper-large-v3-turbo` is several times faster on a Mac. |
+| `--whisper-model` | `kiendt/PhoWhisper-large-ct2` (faster-whisper), `mlx-community/whisper-large-v3-mlx` (mlx-whisper) | PhoWhisper is VinAI's Whisper fine-tuned for Vietnamese; for any other language faster-whisper defaults to `large-v3`. `mlx-community/whisper-large-v3-turbo` is several times faster on a Mac. |
 | `--ocr` | `auto` | Tries PaddleOCR first, falls back to EasyOCR |
-| `--language` | `vi` | Language code for ASR and OCR |
+| `--language` | `vi` | Language of the video, for ASR and OCR: `vi`, `en`, `ja`, or `ja+en` when the speakers switch between both (see section 7) |
 | `--resolution` | `high` | `high` lets Gemini read links and small text; `low` is about 3x cheaper |
 | `--fps` | `1` | Frames per second fed to OCR |
 | `--hash-threshold` | `6` | Lower = keep more frames = slower OCR but fewer misses |
@@ -130,7 +130,19 @@ Keep it running while you use workflow 4. It needs no database access and no API
 | `--whisper-model` | see `--whisper-model` above | |
 | `--host`, `--port` | `127.0.0.1`, `8765` | If you change the port, also change `LOCAL_ASR_URL` in the *Prepare input* node of workflow 4 |
 
-## 7. How the OCR step works
+## 7. Languages and mixed-language videos
+
+Whisper transcribes in **one** language per call and can silently drop, translate or invent text for speech in any other language. Always set the language that is actually spoken: a wrong one still "succeeds", with a wrong transcript.
+
+For videos in which the speakers switch between languages, join the codes with `+`: `ja+en`. The audio is cut at short pauses, Whisper guesses the language of each piece (choosing only among the given languages), and each stretch is transcribed in its own language (`mixed_language.py`).
+
+- It works for switches **between sentences**. An English word inside a Japanese sentence stays in the Japanese stretch and may be written in katakana.
+- Very short interjections (under half a second) next to a switch can be lost.
+- It is slower, because the language of every piece has to be detected. Use a single language when the video has only one.
+- It needs a multilingual model, so do not combine it with PhoWhisper.
+- On-screen text: EasyOCR reads all the given languages; PaddleOCR loads one model (`ja` also reads English).
+
+## 8. How the OCR step works
 
 A 2-hour video at 1 frame per second gives 7,200 images, but most of them are near-identical. The tool:
 
@@ -142,7 +154,7 @@ A 2-hour video at 1 frame per second gives 7,200 images, but most of them are ne
 
 Step 2 only saves time; step 4 decides the final result, so a low `--hash-threshold` still gives correct output, just more slowly.
 
-## 8. Notes
+## 9. Notes
 
 - Gemini can only process **public videos** when given a YouTube link, but an **uploaded file** has no such restriction — which is why the file path works for private videos too.
 - Files uploaded to Gemini are kept for 48 hours and then deleted automatically; the tool also deletes them as soon as it is done.

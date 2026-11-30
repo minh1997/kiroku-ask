@@ -6,9 +6,12 @@ Backends are imported lazily, so you only need to install the one you actually u
 from __future__ import annotations
 
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+import mixed_language
 
 # Default model per backend.
 # PhoWhisper is VinAI's Whisper fine-tuned for Vietnamese; the ct2 build below was converted
@@ -20,6 +23,8 @@ DEFAULT_MODELS = {
     "mlx-whisper": "mlx-community/whisper-large-v3-mlx",
 }
 
+
+LANGUAGE_NAMES = {"vi": "Vietnamese", "en": "English", "ja": "Japanese"}
 
 # Loaded faster-whisper models, so a long-running service does not reload them per job
 _FASTER_WHISPER_MODELS: dict[str, object] = {}
@@ -42,17 +47,62 @@ def extract_audio(video: Path, out: Path) -> Path:
     return out
 
 
+def parse_languages(language: str) -> list[str]:
+    """"ja" -> ["ja"]; "ja+en" (speakers switch between both) -> ["ja", "en"]."""
+    langs = [x.strip().lower() for x in language.split("+")]
+    if not all(re.fullmatch(r"[a-z]{2,3}", x) for x in langs):
+        raise ValueError(f"Invalid language: {language!r} (expected e.g. vi, en, ja or ja+en)")
+    return list(dict.fromkeys(langs))
+
+
+def language_names(language: str) -> str:
+    """"ja+en" -> "Japanese and English", for prompts."""
+    return " and ".join(LANGUAGE_NAMES.get(x, x) for x in parse_languages(language))
+
+
+def default_model(backend: str, language: str = "vi") -> str | None:
+    """Default model of a backend. PhoWhisper only knows Vietnamese, so not for other languages."""
+    if backend == "faster-whisper" and parse_languages(language) != ["vi"]:
+        return "large-v3"
+    return DEFAULT_MODELS.get(backend)
+
+
 def transcribe(audio: Path, backend: str, model: str | None, language: str = "vi") -> list[dict]:
     """Return [{start, end, text}] in seconds from the start of the file."""
-    model = model or DEFAULT_MODELS.get(backend)
+    langs = parse_languages(language)
+    model = model or default_model(backend, language)
     if backend == "faster-whisper":
-        return _faster_whisper(audio, model, language)
-    if backend == "mlx-whisper":
-        return _mlx_whisper(audio, model, language)
-    raise ValueError(f"Invalid ASR backend: {backend}")
+        detect, run = _faster_whisper(model)
+    elif backend == "mlx-whisper":
+        detect, run = _mlx_whisper(model)
+    else:
+        raise ValueError(f"Invalid ASR backend: {backend}")
+
+    # Pass samples, not the file name: it spares both backends their own audio decoder
+    # (recent PyAV releases break the one in faster-whisper).
+    pcm = mixed_language.load_wav(audio)
+    if len(langs) == 1:
+        return run(mixed_language.to_float(pcm, 0, len(pcm) / mixed_language.SAMPLE_RATE), langs[0])
+
+    runs = mixed_language.plan_runs(pcm, langs, detect)
+    print(f"  {len(runs)} stretches of speech in " + "/".join(langs), flush=True)
+    out = []
+    for start, end, lang in runs:
+        for seg in run(mixed_language.to_float(pcm, start, end), lang):
+            # Whisper pads clips to 30 s, so its last timestamp can run past the clip
+            out.append({
+                "start": min(start + seg["start"], end),
+                "end": min(start + seg["end"], end),
+                "text": seg["text"],
+            })
+    return out
 
 
-def _faster_whisper(audio: Path, model: str, language: str) -> list[dict]:
+# Each backend returns two functions:
+#   detect(samples) -> {language: probability}
+#   run(samples, language) -> [{start, end, text}]
+
+def _faster_whisper(model: str):
     from faster_whisper import WhisperModel  # type: ignore
 
     m = _FASTER_WHISPER_MODELS.get(model)
@@ -66,33 +116,53 @@ def _faster_whisper(audio: Path, model: str, language: str) -> list[dict]:
             m = WhisperModel(model, device="cpu", compute_type="int8")
         _FASTER_WHISPER_MODELS[model] = m
 
-    segments, info = m.transcribe(
-        str(audio), language=language, beam_size=5,
-        vad_filter=True, condition_on_previous_text=False,
-    )
-    print(f"  audio length: {info.duration:.0f}s")
-    out = []
-    for seg in segments:
-        out.append({"start": seg.start, "end": seg.end, "text": seg.text})
-        if len(out) % 100 == 0:
-            print(f"  transcribed up to {seg.end:.0f}s")
-    return out
+    def detect(samples) -> dict[str, float]:
+        return dict(m.detect_language(audio=samples)[2])
+
+    def run(audio, language: str) -> list[dict]:
+        segments, info = m.transcribe(
+            audio, language=language, beam_size=5,
+            vad_filter=True, condition_on_previous_text=False,
+        )
+        print(f"  audio length: {info.duration:.0f}s ({language})")
+        out = []
+        for seg in segments:
+            out.append({"start": seg.start, "end": seg.end, "text": seg.text})
+            if len(out) % 100 == 0:
+                print(f"  transcribed up to {seg.end:.0f}s")
+        return out
+
+    return detect, run
 
 
-def _mlx_whisper(audio: Path, model: str, language: str) -> list[dict]:
+def _mlx_whisper(model: str):
+    import mlx.core as mx  # type: ignore
     import mlx_whisper  # type: ignore
+    from mlx_whisper import audio as mlx_audio  # type: ignore
+    from mlx_whisper.transcribe import ModelHolder  # type: ignore
 
     print(f"ASR: mlx-whisper (Metal, Apple Silicon), model {model}")
-    # mlx-whisper caches the loaded model itself. Not conditioning on the previous text
-    # avoids the repetition loops Whisper falls into on long recordings.
-    result = mlx_whisper.transcribe(
-        str(audio), path_or_hf_repo=model, language=language,
-        condition_on_previous_text=False,
-    )
-    return [
-        {"start": seg["start"], "end": seg["end"], "text": seg["text"]}
-        for seg in result.get("segments", [])
-    ]
+
+    def detect(samples) -> dict[str, float]:
+        m = ModelHolder.get_model(model, mx.float16)  # the same cached model transcribe() uses
+        mel = mlx_audio.log_mel_spectrogram(
+            samples, n_mels=m.dims.n_mels, padding=mlx_audio.N_SAMPLES)
+        mel = mlx_audio.pad_or_trim(mel, mlx_audio.N_FRAMES, axis=-2).astype(mx.float16)
+        return m.detect_language(mel)[1]
+
+    def run(audio, language: str) -> list[dict]:
+        # mlx-whisper caches the loaded model itself. Not conditioning on the previous text
+        # avoids the repetition loops Whisper falls into on long recordings.
+        result = mlx_whisper.transcribe(
+            audio, path_or_hf_repo=model, language=language,
+            condition_on_previous_text=False,
+        )
+        return [
+            {"start": seg["start"], "end": seg["end"], "text": seg["text"]}
+            for seg in result.get("segments", [])
+        ]
+
+    return detect, run
 
 
 def split_audio(audio: Path, out_dir: Path, chunk_seconds: int, total_seconds: int) -> list[tuple[int, Path]]:

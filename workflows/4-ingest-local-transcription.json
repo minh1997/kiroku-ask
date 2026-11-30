@@ -30,9 +30,16 @@
                   },
                   {
                     "option": "en"
+                  },
+                  {
+                    "option": "ja"
+                  },
+                  {
+                    "option": "ja+en"
                   }
                 ]
-              }
+              },
+              "requiredField": true
             }
           ]
         },
@@ -56,7 +63,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Address of transcribe_server.py running natively on this machine (see extractor/README.md)\nconst LOCAL_ASR_URL = 'http://host.docker.internal:8765';\n\nconst form = $('Ingest form').first().json;\nconst raw = String(form['YouTube URL or file path'] || '').trim();\nif (!raw) throw new Error('Enter a YouTube link or a file path.');\n\n// YouTube links (watch, youtu.be, /live/, /shorts/, /embed/) or a bare 11-character ID\nlet videoId = null;\nif (/^https?:\\/\\//i.test(raw) || /^[A-Za-z0-9_-]{11}$/.test(raw)) {\n  const patterns = [\n    /(?:[?&]v=|\\/live\\/|\\/shorts\\/|\\/embed\\/|youtu\\.be\\/)([A-Za-z0-9_-]{11})/,\n    /^([A-Za-z0-9_-]{11})$/,\n  ];\n  for (const p of patterns) {\n    const m = raw.match(p);\n    if (m) { videoId = m[1]; break; }\n  }\n}\nconst isYouTube = !!videoId;\nconst url = isYouTube ? `https://www.youtube.com/watch?v=${videoId}` : null;\n\nreturn [{\n  json: {\n    source: url || raw,           // what the local service receives\n    is_youtube: isYouTube,        // only YouTube links can fall back to Supadata\n    video_id: videoId,            // for files, the local service derives it from the file name\n    url,\n    title_input: String(form['Title'] || '').trim(),\n    date_input: String(form['Stream date'] || '').trim(),\n    language: form['Language'] || 'vi',\n    local_asr_url: LOCAL_ASR_URL,\n  },\n}];\n"
+        "jsCode": "// Address of transcribe_server.py running natively on this machine (see extractor/README.md)\nconst LOCAL_ASR_URL = 'http://host.docker.internal:8765';\n\nconst form = $('Ingest form').first().json;\nconst raw = String(form['YouTube URL or file path'] || '').trim();\nif (!raw) throw new Error('Enter a YouTube link or a file path.');\n\n// YouTube links (watch, youtu.be, /live/, /shorts/, /embed/) or a bare 11-character ID\nlet videoId = null;\nif (/^https?:\\/\\//i.test(raw) || /^[A-Za-z0-9_-]{11}$/.test(raw)) {\n  const patterns = [\n    /(?:[?&]v=|\\/live\\/|\\/shorts\\/|\\/embed\\/|youtu\\.be\\/)([A-Za-z0-9_-]{11})/,\n    /^([A-Za-z0-9_-]{11})$/,\n  ];\n  for (const p of patterns) {\n    const m = raw.match(p);\n    if (m) { videoId = m[1]; break; }\n  }\n}\nconst isYouTube = !!videoId;\nconst url = isYouTube ? `https://www.youtube.com/watch?v=${videoId}` : null;\n\nreturn [{\n  json: {\n    source: url || raw,           // what the local service receives\n    is_youtube: isYouTube,        // only YouTube links can fall back to Supadata\n    video_id: videoId,            // for files, the local service derives it from the file name\n    url,\n    title_input: String(form['Title'] || '').trim(),\n    date_input: String(form['Stream date'] || '').trim(),\n    // vi, en, ja, or ja+en when the speakers switch between Japanese and English\n    language: form['Language'] || 'vi',\n    local_asr_url: LOCAL_ASR_URL,\n  },\n}];\n"
       },
       "id": "4e976b3b-1ae9-435c-83ea-5656ee49f2ab",
       "name": "Prepare input",
@@ -286,7 +293,7 @@
             },
             {
               "name": "lang",
-              "value": "={{ $('Prepare input').first().json.language }}"
+              "value": "={{ $('Prepare input').first().json.language.split('+')[0] }}"
             },
             {
               "name": "mode",

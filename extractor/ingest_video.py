@@ -36,7 +36,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--date", help="Date of the video, YYYY-MM-DD (default: file modification date)")
     p.add_argument("--title", help="Title (default: file name)")
     p.add_argument("--video-id", help="ID in the database (default: derived from the file name)")
-    p.add_argument("--language", default="vi", help="Language code for ASR and OCR (default: vi)")
+    p.add_argument("--language", default="vi",
+                   help="Language of the video: vi (default), en, ja... Use ja+en when the "
+                        "speakers switch between languages.")
 
     p.add_argument("--asr", default="auto",
                    choices=["auto", "faster-whisper", "mlx-whisper", "gemini", "none"],
@@ -62,6 +64,12 @@ def main(argv: list[str] | None = None) -> int:
     video: Path = args.video.expanduser()
     if not video.is_file():
         print(f"File not found: {video}", file=sys.stderr)
+        return 1
+
+    try:
+        asr.parse_languages(args.language)
+    except ValueError as e:
+        print(e, file=sys.stderr)
         return 1
 
     if args.asr == "auto":
@@ -99,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
             wav = asr.extract_audio(video, Path(tmp) / "audio.wav")
             if args.asr == "gemini":
                 chunks = asr.split_audio(wav, Path(tmp) / "chunks", 600, total_seconds)
-                segments = gemini.transcribe(chunks)
+                segments = gemini.transcribe(chunks, asr.language_names(args.language))
             else:
                 segments = asr.transcribe(wav, args.asr, args.whisper_model, args.language)
 

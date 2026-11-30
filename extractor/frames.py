@@ -155,11 +155,14 @@ def ocr_frames(
 
 def _make_ocr(engine: str, language: str):
     """Return a function that takes an image path and returns its text."""
+    languages = language.split("+")  # "ja+en" -> both
     if engine in ("auto", "paddleocr"):
         try:
             from paddleocr import PaddleOCR  # type: ignore
 
-            ocr = PaddleOCR(lang=language)
+            # One model per run; the Japanese model also reads English
+            main = next((x for x in languages if x != "en"), "en")
+            ocr = PaddleOCR(lang={"ja": "japan"}.get(main, main))
             print("OCR: PaddleOCR")
 
             def _read(path: Path) -> str:
@@ -185,7 +188,7 @@ def _make_ocr(engine: str, language: str):
     if engine in ("auto", "easyocr"):
         import easyocr  # type: ignore
 
-        reader = easyocr.Reader([language], gpu=True)
+        reader = easyocr.Reader(languages, gpu=True)
         print("OCR: EasyOCR")
 
         def _read(path: Path) -> str:

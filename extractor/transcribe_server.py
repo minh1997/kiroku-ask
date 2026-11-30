@@ -10,7 +10,7 @@ Docker, reaches it at http://host.docker.internal:8765.
 
 API (JSON):
     GET  /health      -> {"status": "ok", "backend": ..., "model": ..., "queued": n}
-    POST /jobs        {"source": "<YouTube URL or file path>", "language": "vi"}
+    POST /jobs        {"source": "<YouTube URL or file path>", "language": "vi" | "en" | "ja" | "ja+en"}
                       -> 202 {"job_id": ..., "status": "queued"}
     GET  /jobs/<id>   -> {"job_id", "status": queued|active|completed|failed, "error",
                           "lang", "content": [{"text", "offset", "duration"}], "video": {...}}
@@ -150,7 +150,7 @@ def run_job(job: dict, backend: str, model: str | None) -> dict:
     if not content:
         raise ValueError("No speech was transcribed (silent audio or wrong language?).")
     return {"content": content, "lang": job["language"], "video": video,
-            "transcriber": f"{backend}:{model or asr.DEFAULT_MODELS.get(backend)}"}
+            "transcriber": f"{backend}:{model or asr.default_model(backend, job['language'])}"}
 
 
 def worker(store: JobStore, backend: str, model: str | None) -> None:
@@ -207,7 +207,8 @@ def make_handler(store: JobStore, backend: str, model: str | None):
                 body = json.loads(self.rfile.read(length) or b"{}")
                 source = str(body.get("source") or "")
                 language = str(body.get("language") or "vi")
-                resolve_source(source)  # fail fast on a bad link or a missing file
+                resolve_source(source)  # fail fast on a bad link, a missing file or language
+                asr.parse_languages(language)
             except (ValueError, json.JSONDecodeError) as e:
                 return self._send(400, {"error": str(e)})
             job = store.add(source, language)

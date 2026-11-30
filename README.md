@@ -209,7 +209,7 @@ cd extractor && source .venv/bin/activate
 python transcribe_server.py      # http://127.0.0.1:8765, mlx-whisper on a Mac
 ```
 
-Then open the workflow 4 form and paste a YouTube link, or a file path on that machine such as `~/Movies/live.mp4`. n8n checks on the job every 15 seconds (for up to 2 hours). How long transcription takes depends on the chip and the Whisper model; `whisper-large-v3-turbo` is several times faster than `large-v3`. The summary and the save to Postgres are the same as workflow 1. Run `ingest_video.py` afterwards if you also want OCR or the scene log for a file.
+Then open the workflow 4 form, choose the language actually spoken (`vi`, `en`, `ja`, or `ja+en` for videos that switch between Japanese and English) and paste a YouTube link, or a file path on that machine such as `~/Movies/live.mp4`. n8n checks on the job every 15 seconds (for up to 2 hours). How long transcription takes depends on the chip and the Whisper model; `whisper-large-v3-turbo` is several times faster than `large-v3`. The summary and the save to Postgres are the same as workflow 1. Run `ingest_video.py` afterwards if you also want OCR or the scene log for a file.
 
 **Visual analysis** (after ingesting with workflow 1 or 4): open the workflow 3 form → paste the same link.
 
@@ -274,6 +274,8 @@ If you need it later, switch the Docker image to `pgvector/pgvector`, add a vect
 | n8n is not reachable on the domain | Does DNS point at the VPS, are ports 80/443 open, did you start with `--profile https`? See `docker compose logs caddy`. |
 | Workflow 4: `the service is not reachable at http://host.docker.internal:8765` | `transcribe_server.py` is not running, or listens on another port. Check `curl localhost:8765/health`. On Linux, start it with `--host 172.17.0.1`. |
 | Workflow 4: `File not found on the machine running the transcription service` | The path is resolved on the machine running the service, not inside Docker. Use an absolute path (`~/...` works). |
+| Workflow 4: `Unsupported language: ja+en` | The transcription service is running older code. Stop it (Ctrl+C) and start it again. |
+| Parts of the transcript are missing or make no sense | The wrong language was chosen, or the video mixes languages → ingest it again with the right one (`ja+en` for Japanese and English). |
 | Workflow 4: `still running after 2 hours` | Very long video or a slow CPU-only backend. Raise the `480` limit in *Local job finished?* or use a smaller Whisper model. |
 | The agent does not use `search_screen_text` | That video has no OCR data (`ocr_at` is empty) — run `ingest_video.py`. |
 | A tool returns nothing although data exists | Check the `stream_date` column (Vietnam time) — a 6 a.m. stream in Vietnam is the previous day in UTC; the workflow converts this automatically. |
