@@ -5,11 +5,14 @@ Backends are imported lazily, so you only need to install the one you actually u
 
 from __future__ import annotations
 
+import os
 import platform
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+import numpy as np
 
 import mixed_language
 
@@ -104,7 +107,24 @@ def transcribe(audio: Path, backend: str, model: str | None, language: str = "vi
 #   detect(samples) -> {language: probability}
 #   run(samples, language) -> [{start, end, text}]
 
+def _add_windows_cuda_dlls() -> None:
+    """On Windows, let CTranslate2 find cuBLAS/cuDNN installed with pip (nvidia-cublas-cu12,
+    nvidia-cudnn-cu12). Those packages put their DLLs in site-packages/nvidia/*/bin, which
+    Windows does not search, and CTranslate2 only loads them on the first transcription."""
+    if sys.platform != "win32":
+        return
+    try:
+        import nvidia  # type: ignore  # namespace package of the nvidia-*-cu12 wheels
+    except ImportError:
+        return
+    for root in nvidia.__path__:
+        for bin_dir in Path(root).glob("*/bin"):
+            os.add_dll_directory(str(bin_dir))
+            os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+
+
 def _faster_whisper(model: str):
+    _add_windows_cuda_dlls()
     from faster_whisper import WhisperModel  # type: ignore
 
     m = _FASTER_WHISPER_MODELS.get(model)
@@ -112,6 +132,9 @@ def _faster_whisper(model: str):
         # CTranslate2 has no Metal backend, so on a Mac this runs on the CPU.
         try:
             m = WhisperModel(model, device="cuda", compute_type="float16")
+            # Missing CUDA libraries only show up when the model first runs, not when it
+            # loads: run one second of silence now so we can still fall back to the CPU.
+            list(m.transcribe(np.zeros(16000, dtype=np.float32), language="en")[0])
             print("ASR: faster-whisper on GPU (float16)")
         except Exception as e:
             print(f"GPU not available ({e}); running on CPU int8, this will be slower.")
