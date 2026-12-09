@@ -118,7 +118,7 @@ python transcribe_server.py                    # listens on 127.0.0.1:8765
 python transcribe_server.py --whisper-model mlx-community/whisper-large-v3-turbo   # faster on a Mac
 ```
 
-The same service also makes the scene log for workflow 5 (see below).
+The same service also makes the scene log for workflows 5 and 6 (see below).
 
 Keep it running while you use workflow 4. It needs no database access and no API key: it takes a YouTube link (downloads only the audio with yt-dlp) or a file path on this machine, runs Whisper, and returns the segments; n8n does the summary and writes to Postgres. Jobs run one at a time and are kept in memory only, so restarting the service forgets unfinished ones.
 
@@ -144,6 +144,18 @@ For workflow 5 the service downloads the picture (or reads the file), extracts f
 | `VISION_API_KEY` | | Only if the gateway requires one |
 
 The command line can do the same: `python ingest_video.py video.mp4 --asr none --ocr none --visual gateway`.
+
+### Scene log with a model in LM Studio (workflow 6)
+
+Workflow 6 does the same with a vision model running in LM Studio on this machine. Load a model that accepts images and start LM Studio's local server; the defaults match Gemma 4 12B on port 1234:
+
+| Variable | Default | Notes |
+|---|---|---|
+| `LOCAL_VISION_BASE_URL` | `http://127.0.0.1:1234/v1` | LM Studio's OpenAI-compatible server |
+| `LOCAL_VISION_MODEL` | `google/gemma-4-12b` | The id shown by `curl localhost:1234/v1/models`; must accept images |
+| `LOCAL_VISION_API_KEY` | | Only if you turned on authentication in LM Studio |
+
+One group of 10 frames takes 20 seconds to 3 minutes (Gemma 4 12B, 8-bit, MLX, Apple Silicon, about 16 tokens per second) instead of a few seconds through the gateway. A reply is capped at 6,000 tokens, because a small model sometimes repeats itself without end; a cut-off reply is asked for again (5 attempts). LM Studio answers with the model that is loaded even when the name differs, so check that it is a vision model. Command line: `python ingest_video.py video.mp4 --asr none --ocr none --visual local`.
 
 Jobs share one queue, so a transcription waits while a scene log is being made.
 

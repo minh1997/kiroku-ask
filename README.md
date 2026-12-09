@@ -24,10 +24,11 @@ kiroku-ask/
 │   ├── 2-qa-chat.json                # Q&A chat (9 Postgres tools + segment re-watch)
 │   ├── 3-visual-analysis.json        # YouTube: Gemini watches the video → scene log + links
 │   ├── 4-ingest-local-transcription.json  # YouTube link or file path → local Whisper → summary
-│   └── 5-visual-analysis-gateway.json     # video → frames → vision model behind a gateway → scene log + links
+│   ├── 5-visual-analysis-gateway.json     # video → frames → vision model behind a gateway → scene log + links
+│   └── 6-visual-analysis-local.json       # the same with a vision model in LM Studio on this machine
 └── extractor/                  # RUNS ON YOUR MACHINE: ingest video files (NVIDIA GPU / Apple Silicon)
     ├── ingest_video.py         # one command: transcript + summary + OCR + scene log
-    ├── transcribe_server.py    # local service that workflows 4 and 5 call
+    ├── transcribe_server.py    # local service that workflows 4, 5 and 6 call
     └── README.md               # per-platform setup
 ```
 
@@ -196,6 +197,11 @@ Workflows → **Import from File** → pick each file in `workflows/`, then assi
 - `Look up video`, `Save scenes & links` → Postgres livestream (**write**)
 - The gateway is configured on the machine running the service, not in n8n: see `extractor/README.md`.
 
+**Workflow 6 – Visual analysis with local model (LM Studio)**
+
+- `Look up video`, `Save scenes & links` → Postgres livestream (**write**)
+- No AI credential: the model runs in LM Studio on the machine running the service (see `extractor/README.md`).
+
 Set the workflows you use to **Active**. Workflow 4 needs n8n and the transcription service on the same machine; on a VPS it only works if you forward the service's port to the VPS.
 
 ## 5. Usage
@@ -228,6 +234,12 @@ Then open the workflow 4 form, choose the language actually spoken (`vi`, `en`, 
 - At most one frame every 3 seconds, so timestamps can be off by about 3 seconds and shorter shots can be missed. Very small text can be misread.
 - Measured on a fast-cut 720p video: about 25,000 tokens and 1 minute per minute of video at **High** detail. Videos that change less need fewer frames.
 - Workflows 3 and 5 write to the same place: the last one run for a video wins.
+
+**Visual analysis with a local model (workflow 6):** the same as workflow 5, but the frames go to a vision model running in LM Studio on the same machine as `transcribe_server.py` (default `google/gemma-4-12b` at `http://127.0.0.1:1234/v1`). No frame leaves the machine and no tokens are paid for.
+
+- In LM Studio: download and load a model that accepts images (Gemma 4 12B needs about 13 GB of memory at 8-bit), then start the local server (*Developer* → *Start server*, port 1234).
+- Much slower than a cloud model. Gemma 4 12B (8-bit, MLX) writes about 16 tokens per second, so one group of 10 frames takes 20 seconds to 3 minutes; screen recordings full of code are the slow end. An 85-minute stream (78 groups) takes roughly 1.5–4 hours. n8n waits up to 8 hours. Follow each request in the service's terminal.
+- A 12B model notices much less than workflow 5: in a test on a coding stream it described the same screen again and again, while `codex/gpt-5.6-sol` noted each pop-up, scroll and line being typed. Use it when the frames must stay on this machine or the gateway is not available. Workflows 3, 5 and 6 write to the same place: the last one run for a video wins.
 
 **Ingest a local video file** (PC with an NVIDIA GPU or Apple Silicon Mac): see `extractor/README.md`. One command does all 4 steps:
 
@@ -289,6 +301,9 @@ If you need it later, switch the Docker image to `pgvector/pgvector`, add a vect
 | Workflow 5: `the service returned no scenes` | The service is running older code: stop it (Ctrl+C) and start it again. |
 | Workflow 5: `Vision model ... failed` | The gateway is not running, requires a key (`VISION_API_KEY`) or does not know the model (`VISION_MODEL`). Set them in the terminal before starting `transcribe_server.py`. |
 | Workflow 5: `Video not found in the database` | Ingest the video first, and enter the same link or file path. |
+| Workflow 6: `... (is LM Studio open, with its local server started?)` | Open LM Studio and start its local server on port 1234 (or set `LOCAL_VISION_BASE_URL`). |
+| Workflow 6: `Vision model ... failed: HTTP 400` | The model loaded in LM Studio does not accept images. LM Studio answers with whichever model is loaded, even if its name differs from `LOCAL_VISION_MODEL`, so load a vision model (check with `curl localhost:1234/v1/models`). |
+| Workflow 6: `the reply was cut off` | The model kept repeating itself in all 5 attempts. Run the workflow again, or try **Low** detail. |
 | Workflow 4: `File not found on the machine running the transcription service` | The path is resolved on the machine running the service, not inside Docker. Use an absolute path (`~/...` works). |
 | Workflow 4: `Unsupported language: ja+en` | The transcription service is running older code. Stop it (Ctrl+C) and start it again. |
 | Parts of the transcript are missing or make no sense | The wrong language was chosen, or the video mixes languages → ingest it again with the right one (`ja+en` for Japanese and English). |

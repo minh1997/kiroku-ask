@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""kiroku-ask local service, called by n8n workflows 4 (transcription) and 5 (scene log).
+"""kiroku-ask local service, called by n8n workflows 4 (transcription), 5 and 6 (scene log).
 
 Runs natively on your machine (not in Docker) so Whisper can use the GPU: Metal on an
 Apple Silicon Mac via mlx-whisper, CUDA on an NVIDIA PC via faster-whisper. n8n, inside
@@ -12,9 +12,11 @@ API (JSON):
     GET  /health      -> {"status": "ok", "backend": ..., "model": ..., "queued": n}
     POST /jobs        {"source": "<YouTube URL or file path>", "language": "vi" | "en" | "ja" | "ja+en"}
                       -> 202 {"job_id": ..., "status": "queued"}
-    POST /jobs        {"task": "visual", "source": ..., "title": ..., "detail": "high" | "low"}
-                      scene log from still frames, see vision.py; the job result has
-                      "scenes", "links" and "vision_model" instead of "content" and "lang"
+    POST /jobs        {"task": "visual", "source": ..., "title": ..., "detail": "high" | "low",
+                       "vision": "gateway" | "local"}
+                      scene log from still frames, see vision.py ("vision" picks the model:
+                      gateway = workflow 5, local = LM Studio, workflow 6; default gateway); the
+                      job result has "scenes", "links" and "vision_model" instead of "content" and "lang"
     GET  /jobs/<id>   -> {"job_id", "status": queued|active|completed|failed, "error",
                           "lang", "content": [{"text", "offset", "duration"}], "video": {...}}
 
@@ -212,9 +214,10 @@ def run_visual_job(job: dict, progress) -> dict:
             media = Path(source)
             title = job["title"] or media.stem
         total = util.probe_duration(media)
-        print(f"[{job['job_id'][:8]}] describing {total}s with {vision.model_name()}", flush=True)
-        scenes, links = vision.scene_log(media, total, title, job["detail"], progress)
-    return {"scenes": scenes, "links": links, "vision_model": vision.model_name()}
+        backend = job.get("vision") or "gateway"
+        print(f"[{job['job_id'][:8]}] describing {total}s with {vision.model_name(backend)}", flush=True)
+        scenes, links = vision.scene_log(media, total, title, job["detail"], progress, backend)
+    return {"scenes": scenes, "links": links, "vision_model": vision.model_name(backend)}
 
 
 def worker(store: JobStore, backend: str, model: str | None) -> None:
@@ -279,14 +282,18 @@ def make_handler(store: JobStore, backend: str, model: str | None):
                 asr.parse_languages(language)
                 task = str(body.get("task") or "transcribe")
                 detail = str(body.get("detail") or "high")
+                vision_backend = str(body.get("vision") or "gateway")
                 if task not in ("transcribe", "visual"):
                     raise ValueError(f"Unknown task: {task!r} (expected transcribe or visual)")
                 if detail not in vision.HEIGHTS:
                     raise ValueError(f"Unknown detail: {detail!r} (expected high or low)")
+                if vision_backend not in vision.BACKENDS:
+                    raise ValueError(f"Unknown vision: {vision_backend!r} "
+                                     f"(expected {' or '.join(vision.BACKENDS)})")
             except (ValueError, json.JSONDecodeError) as e:
                 return self._send(400, {"error": str(e)})
             job = store.add(source, task=task, language=language, detail=detail,
-                            title=str(body.get("title") or ""))
+                            vision=vision_backend, title=str(body.get("title") or ""))
             print(f"[{job['job_id'][:8]}] queued: {source}", flush=True)
             self._send(202, {"job_id": job["job_id"], "status": job["status"]})
 
