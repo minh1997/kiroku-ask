@@ -5,6 +5,9 @@ Unlike gemini.py the model never gets the video: ffmpeg extracts frames on this 
 only those are sent. It therefore works for private files too, but sees no motion and hears
 no sound.
 
+prepare_frames() does only the first half (pick the frames, keep them on disk) for workflow 7,
+where an n8n AI agent describes them with whatever chat model is attached to it.
+
 Two backends, chosen per job ("gateway" unless stated), each set by environment variables:
     gateway  VISION_BASE_URL        default http://127.0.0.1:20128/v1
              VISION_MODEL           default codex/gpt-5.6-sol
@@ -130,14 +133,26 @@ Write a detailed visual log so that questions like "when does the red shirt appe
 Record only what is visible. Do not guess names, do not make things up."""
 
 
-def _image(path: Path, height: int) -> dict:
+def _jpeg(path: Path, height: int) -> bytes:
     with Image.open(path) as im:
         im = im.convert("RGB")
         im.thumbnail((10_000, height), Image.LANCZOS)
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
+def _image(path: Path, height: int) -> dict:
     return {"type": "image_url", "image_url": {
-        "url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}}
+        "url": "data:image/jpeg;base64," + base64.b64encode(_jpeg(path, height)).decode()}}
+
+
+def _batches(kept: list[tuple[int, Path]], total_seconds: int) -> list[tuple[int, int, list]]:
+    """Split the kept frames into requests: [(start, end, frames)]. A request covers the time
+    up to the next request's first frame, the last one up to the end of the video."""
+    groups = [kept[i:i + FRAMES_PER_REQUEST] for i in range(0, len(kept), FRAMES_PER_REQUEST)]
+    return [(g[0][0], groups[i + 1][0][0] if i + 1 < len(groups) else max(total_seconds, g[-1][0]), g)
+            for i, g in enumerate(groups)]
 
 
 def _parse(text: str) -> dict:
@@ -259,10 +274,8 @@ def scene_log(video: Path, total_seconds: int, title: str, detail: str = "high",
         scenes: list[dict] = []
         links: list[dict] = []
         tokens = 0
-        batches = [kept[i:i + FRAMES_PER_REQUEST] for i in range(0, len(kept), FRAMES_PER_REQUEST)]
-        for i, batch in enumerate(batches, 1):
-            start = batch[0][0]
-            end = batches[i][0][0] if i < len(batches) else max(total_seconds, batch[-1][0])
+        batches = _batches(kept, total_seconds)
+        for i, (start, end, batch) in enumerate(batches, 1):
             content = [{"type": "text", "text": _prompt(
                 title, start, end, scenes[-1]["description"] if scenes else "",
                 strict_times=backend == "local")}]
@@ -285,7 +298,11 @@ def scene_log(video: Path, total_seconds: int, title: str, detail: str = "high",
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # The same link in consecutive frames is one sighting
+    return scenes, unique_links(links)
+
+
+def unique_links(links: list[dict]) -> list[dict]:
+    """The same link in consecutive frames is one sighting."""
     unique: list[dict] = []
     last_seen: dict[str, int] = {}
     for link in sorted(links, key=lambda x: x["at_sec"]):
@@ -293,4 +310,25 @@ def scene_log(video: Path, total_seconds: int, title: str, detail: str = "high",
         if key not in last_seen or link["at_sec"] - last_seen[key] >= 60:
             unique.append(link)
         last_seen[key] = link["at_sec"]
-    return scenes, unique
+    return unique
+
+
+def prepare_frames(video: Path, total_seconds: int, detail: str, out_dir: Path) -> list[dict]:
+    """Pick the frames as scene_log() does and save them in out_dir as <second>.jpg, for a
+    caller that asks the model itself (workflow 7). Return the requests to make:
+    [{"index", "start", "end", "frames": [second, ...]}], in the order of the video."""
+    height = HEIGHTS[detail]
+    tmp = Path(tempfile.mkdtemp(prefix="vision_"))
+    try:
+        every = frames.extract_frames(video, tmp, fps=1.0, height=height)
+        kept = select_frames(every)
+        if not kept:
+            raise ValueError("The file has no video picture.")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for sec, path in kept:
+            (out_dir / f"{sec}.jpg").write_bytes(_jpeg(path, height))
+        print(f"  {len(every)} frames, {len(kept)} kept in {out_dir}", flush=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return [{"index": i, "start": start, "end": end, "frames": [sec for sec, _ in group]}
+            for i, (start, end, group) in enumerate(_batches(kept, total_seconds))]

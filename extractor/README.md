@@ -118,7 +118,7 @@ python transcribe_server.py                    # listens on 127.0.0.1:8765
 python transcribe_server.py --whisper-model mlx-community/whisper-large-v3-turbo   # faster on a Mac
 ```
 
-The same service also makes the scene log for workflows 5 and 6 (see below).
+The same service also makes the scene log for workflows 5 and 6, and picks the frames for workflow 7 (see below).
 
 Keep it running while you use workflow 4. It needs no database access and no API key: it takes a YouTube link (downloads only the audio with yt-dlp) or a file path on this machine, runs Whisper, and returns the segments; n8n does the summary and writes to Postgres. Jobs run one at a time and are kept in memory only, so restarting the service forgets unfinished ones.
 
@@ -157,7 +157,11 @@ Workflow 6 does the same with a vision model running in LM Studio on this machin
 
 One group of 10 frames takes 20 seconds to 3 minutes (Gemma 4 12B, 8-bit, MLX, Apple Silicon, about 16 tokens per second) instead of a few seconds through the gateway. A reply is capped at 6,000 tokens, because a small model sometimes repeats itself without end; a cut-off reply is asked for again (5 attempts). LM Studio answers with the model that is loaded even when the name differs, so check that it is a vision model. Command line: `python ingest_video.py video.mp4 --asr none --ocr none --visual local`.
 
-Jobs share one queue, so a transcription waits while a scene log is being made.
+### Frames for an n8n AI agent (workflow 7)
+
+For workflow 7 the service picks the frames exactly as for workflow 5 and keeps them as JPEG files in `~/.cache/kiroku-ask/frames/<job>` (change it with `KIROKU_FRAMES_DIR`); n8n downloads them from `/jobs/<job>/frames/<second>.jpg` and sends them to its own AI agent, so no vision variable is needed here. The workflow deletes them when it finishes or gives up. Frames left behind (n8n stopped halfway, say) are deleted when the job is forgotten (after 50 newer jobs) and every time the service starts. Expect roughly 50–150 KB per frame at **High** detail (an estimate; a 240p test video took 19 KB), so tens of MB for a 2-hour stream.
+
+Jobs share one queue, so a transcription waits while a scene log is being made. Picking frames takes only a few minutes, because the model is called by n8n afterwards.
 
 ## 7. Languages and mixed-language videos
 

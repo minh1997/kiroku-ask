@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""kiroku-ask local service, called by n8n workflows 4 (transcription), 5 and 6 (scene log).
+"""kiroku-ask local service, called by n8n workflows 4 (transcription), 5, 6 and 7 (scene log).
 
 Runs natively on your machine (not in Docker) so Whisper can use the GPU: Metal on an
 Apple Silicon Mac via mlx-whisper, CUDA on an NVIDIA PC via faster-whisper. n8n, inside
@@ -17,6 +17,11 @@ API (JSON):
                       scene log from still frames, see vision.py ("vision" picks the model:
                       gateway = workflow 5, local = LM Studio, workflow 6; default gateway); the
                       job result has "scenes", "links" and "vision_model" instead of "content" and "lang"
+    POST /jobs        {"task": "frames", "source": ..., "title": ..., "detail": "high" | "low"}
+                      only picks the frames, for workflow 7 (an n8n AI agent describes them); the
+                      job result has "batches": [{"index", "start", "end", "frames": [second, ...]}]
+    GET  /jobs/<id>/frames/<second>.jpg   one frame of a finished "frames" job
+    DELETE /jobs/<id>/frames              delete that job's frames (workflow 7 does it at the end)
     GET  /jobs/<id>   -> {"job_id", "status": queued|active|completed|failed, "error",
                           "lang", "content": [{"text", "offset", "duration"}], "video": {...}}
 
@@ -25,6 +30,8 @@ milliseconds), so the workflow handles both sources with the same code. Jobs run
 time (a single GPU) and live in memory: restarting the service forgets them. Finished transcripts
 are also kept on disk, so running a workflow again after a later step failed (a rate limit
 while summarizing, say) does not transcribe again. Delete the folder to start afresh.
+Frames of "frames" jobs are deleted when the workflow is done with them, when the job is
+forgotten, and when the service starts.
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -54,6 +62,12 @@ KEEP_FINISHED_JOBS = 50
 
 CACHE_DIR = Path(os.environ.get("KIROKU_CACHE_DIR") or "~/.cache/kiroku-ask/transcripts").expanduser()
 CACHE_VERSION = 1  # raise it when a code change makes old transcripts obsolete
+FRAMES_DIR = Path(os.environ.get("KIROKU_FRAMES_DIR") or "~/.cache/kiroku-ask/frames").expanduser()
+TASKS = ("transcribe", "visual", "frames")
+
+
+def frames_dir(job_id: str) -> Path:
+    return FRAMES_DIR / job_id
 
 
 class JobStore:
@@ -97,6 +111,7 @@ class JobStore:
         )
         for j in finished[:-KEEP_FINISHED_JOBS]:
             del self.jobs[j["job_id"]]
+            shutil.rmtree(frames_dir(j["job_id"]), ignore_errors=True)
 
 
 def resolve_source(source: str) -> tuple[str, str]:
@@ -203,7 +218,8 @@ def run_job(job: dict, backend: str, model: str | None) -> dict:
 
 
 def run_visual_job(job: dict, progress) -> dict:
-    """Download the picture (if needed) and describe it. Return the job result fields."""
+    """Download the picture (if needed), then describe it ("visual") or only keep its frames
+    ("frames"). Return the job result fields."""
     kind, source = resolve_source(job["source"])
     with tempfile.TemporaryDirectory(prefix="kiroku_") as tmp:
         if kind == "youtube":
@@ -214,6 +230,11 @@ def run_visual_job(job: dict, progress) -> dict:
             media = Path(source)
             title = job["title"] or media.stem
         total = util.probe_duration(media)
+        if job["task"] == "frames":
+            print(f"[{job['job_id'][:8]}] picking frames of {total}s", flush=True)
+            batches = vision.prepare_frames(media, total, job["detail"], frames_dir(job["job_id"]))
+            return {"batches": batches, "title": title, "duration_seconds": total,
+                    "frame_count": sum(len(b["frames"]) for b in batches)}
         backend = job.get("vision") or "gateway"
         print(f"[{job['job_id'][:8]}] describing {total}s with {vision.model_name(backend)}", flush=True)
         scenes, links = vision.scene_log(media, total, title, job["detail"], progress, backend)
@@ -229,18 +250,25 @@ def worker(store: JobStore, backend: str, model: str | None) -> None:
         store.update(job_id, status="active", started_at=time.time())
         t0 = time.time()
         try:
-            if job["task"] == "visual":
+            if job["task"] in ("visual", "frames"):
                 result = run_visual_job(
                     job, lambda i, n: store.update(job_id, progress=f"{i}/{n}"))
             else:
                 result = run_job(job, backend, model)
             store.update(job_id, status="completed", finished_at=time.time(), **result)
-            print(f"[{job_id[:8]}] done: {len(result.get('content') or result.get('scenes'))} segments "
+            done = result.get("content") or result.get("scenes") or result.get("batches") or []
+            print(f"[{job_id[:8]}] done: {len(done)} {'requests' if job['task'] == 'frames' else 'segments'} "
                   f"in {time.time() - t0:.0f}s", flush=True)
         except Exception as e:  # report every failure to n8n instead of crashing the worker
+            shutil.rmtree(frames_dir(job_id), ignore_errors=True)
             traceback.print_exc()
             store.update(job_id, status="failed", finished_at=time.time(),
                          error=f"{type(e).__name__}: {e}")
+
+
+class Server(ThreadingHTTPServer):
+    # Workflow 7 fetches a request's 10 frames at once; the default backlog of 5 refuses some
+    request_queue_size = 64
 
 
 def make_handler(store: JobStore, backend: str, model: str | None):
@@ -255,6 +283,19 @@ def make_handler(store: JobStore, backend: str, model: str | None):
             self.end_headers()
             self.wfile.write(data)
 
+        def _job_frames(self) -> tuple[re.Match | None, dict | None]:
+            """For /jobs/<id>/frames...: the path match and the job, or (None, None) after
+            answering with an error."""
+            m = re.fullmatch(r"/jobs/([0-9a-f]{32})/frames(?:/(\d{1,6})\.jpg)?", self.path)
+            if not m:
+                self._send(404, {"error": "Not found"})
+                return None, None
+            job = store.get(m[1])
+            if not job or job.get("task") != "frames":
+                self._send(404, {"error": "Unknown frames job (was the service restarted?)"})
+                return None, None
+            return m, job
+
         def do_GET(self) -> None:
             if self.path == "/health":
                 return self._send(200, {
@@ -268,7 +309,27 @@ def make_handler(store: JobStore, backend: str, model: str | None):
                 if not job:
                     return self._send(404, {"error": "Unknown job (was the service restarted?)"})
                 return self._send(200, job)
-            self._send(404, {"error": "Not found"})
+            m, job = self._job_frames()
+            if not m:
+                return
+            path = frames_dir(m[1]) / f"{m[2]}.jpg" if m[2] else None
+            if not path or not path.is_file():
+                return self._send(404, {"error": "No such frame (deleted already?)"})
+            data = path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_DELETE(self) -> None:
+            m, job = self._job_frames()
+            if not m:
+                return
+            if m[2]:  # one frame cannot be deleted on its own
+                return self._send(404, {"error": "Not found"})
+            shutil.rmtree(frames_dir(m[1]), ignore_errors=True)
+            self._send(200, {"deleted": True})
 
         def do_POST(self) -> None:
             if self.path != "/jobs":
@@ -283,8 +344,8 @@ def make_handler(store: JobStore, backend: str, model: str | None):
                 task = str(body.get("task") or "transcribe")
                 detail = str(body.get("detail") or "high")
                 vision_backend = str(body.get("vision") or "gateway")
-                if task not in ("transcribe", "visual"):
-                    raise ValueError(f"Unknown task: {task!r} (expected transcribe or visual)")
+                if task not in TASKS:
+                    raise ValueError(f"Unknown task: {task!r} (expected {', '.join(TASKS)})")
                 if detail not in vision.HEIGHTS:
                     raise ValueError(f"Unknown detail: {detail!r} (expected high or low)")
                 if vision_backend not in vision.BACKENDS:
@@ -316,10 +377,15 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     backend = asr.default_backend() if args.asr == "auto" else args.asr
+    # Jobs live in memory, so frames left by an earlier run can never be fetched again. Only
+    # job folders are removed, in case KIROKU_FRAMES_DIR points at a folder holding other things.
+    for leftover in FRAMES_DIR.glob("*"):
+        if leftover.is_dir() and re.fullmatch(r"[0-9a-f]{32}", leftover.name):
+            shutil.rmtree(leftover, ignore_errors=True)
     store = JobStore()
     threading.Thread(target=worker, args=(store, backend, args.whisper_model), daemon=True).start()
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(store, backend, args.whisper_model))
+    server = Server((args.host, args.port), make_handler(store, backend, args.whisper_model))
     print(f"Transcription service on http://{args.host}:{args.port} "
           f"(backend {backend}, model {args.whisper_model or asr.DEFAULT_MODELS.get(backend)})")
     print("n8n (Docker) reaches it at http://host.docker.internal:%d. Ctrl+C to stop." % args.port,
