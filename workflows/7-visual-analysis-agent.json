@@ -4,7 +4,7 @@
     {
       "parameters": {
         "formTitle": "Visual analysis (frames + n8n AI agent)",
-        "formDescription": "The video must already be ingested (workflow 1 or 4, or ingest_video.py). The service on your machine extracts still frames; the AI agent in this workflow describes them with the chat model attached to it.",
+        "formDescription": "The video must already be ingested (workflow 4). The service on your machine extracts still frames; the AI agent in this workflow describes them with the chat model attached to it.",
         "formFields": {
           "values": [
             {
@@ -80,7 +80,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const input = $('Prepare input').first().json;\nconst rows = $input.all().map((i) => i.json).filter((r) => r.video_id);\nif (rows.length === 0) {\n  throw new Error(`Video not found in the database: ${input.raw}. Ingest it first with workflow 4 (or 1).`);\n}\nif (rows.length > 1) {\n  throw new Error('Several videos match, enter the full path: ' + rows.map((r) => r.file_path).join(', '));\n}\nconst row = rows[0];\nreturn [{ json: {\n  video_id: row.video_id,\n  title: row.title || '',\n  // A YouTube link was entered: use it, even if a file path is stored as well\n  source: input.video_id ? (row.url || `https://www.youtube.com/watch?v=${input.video_id}`) : row.file_path,\n  detail: input.detail,\n  local_url: input.local_url,\n} }];\n"
+        "jsCode": "const input = $('Prepare input').first().json;\nconst rows = $input.all().map((i) => i.json).filter((r) => r.video_id);\nif (rows.length === 0) {\n  throw new Error(`Video not found in the database: ${input.raw}. Ingest it first with workflow 4.`);\n}\nif (rows.length > 1) {\n  throw new Error('Several videos match, enter the full path: ' + rows.map((r) => r.file_path).join(', '));\n}\nconst row = rows[0];\nreturn [{ json: {\n  video_id: row.video_id,\n  title: row.title || '',\n  // A YouTube link was entered: use it, even if a file path is stored as well\n  source: input.video_id ? (row.url || `https://www.youtube.com/watch?v=${input.video_id}`) : row.file_path,\n  detail: input.detail,\n  local_url: input.local_url,\n} }];\n"
       },
       "id": "d0852ec1-0cf5-5a0d-b458-5a83effd9aef",
       "name": "Choose source",
@@ -510,7 +510,7 @@
         2640,
         -80
       ],
-      "notes": "Credential: Postgres livestream (write, livestream_app). produced_by 'gemini' = the visual step, so workflows 3 and 5 replace each other's data and OCR links are kept."
+      "notes": "Credential: Postgres livestream (write, livestream_app). produced_by 'gemini' = the visual step: a new run replaces the previous scene log, and OCR links are kept."
     },
     {
       "parameters": {
@@ -532,7 +532,7 @@
     },
     {
       "parameters": {
-        "content": "## Visual analysis with an n8n AI agent\n1. Ingest the video first (workflow 4 or 1) and start `python extractor/transcribe_server.py` on this machine.\n2. The service picks the frames (the same ones as workflow 5) and keeps them; this workflow sends them, 10 at a time, to the **Describe frames** agent.\n3. Change the model by swapping **Vision model** for any chat model that accepts images, and the wording in the agent's prompt and system message. A reply that is not valid JSON is tried again (3 times).\n4. The scene log replaces the previous one in `video_scenes`; the chat (workflow 2) reads it. Links found by OCR are kept.\n\n**Credentials:** Postgres (livestream_app) on both Postgres nodes; a credential for the chat model.",
+        "content": "## Visual analysis with an n8n AI agent\n1. Ingest the video first (workflow 4) and start `python extractor/transcribe_server.py` on this machine.\n2. The service picks the frames (at most one every 3 seconds, only those that changed) and keeps them; this workflow sends them, 10 at a time, to the **Describe frames** agent.\n3. Change the model by swapping **Vision model** for any chat model that accepts images, and the wording in the agent's prompt and system message. A reply that is not valid JSON is tried again (3 times).\n4. The scene log replaces the previous one in `video_scenes`; the chat (workflow 2) reads it. Links found by OCR are kept.\n\n**Credentials:** Postgres (livestream_app) on both Postgres nodes; a credential for the chat model.",
         "height": 380,
         "width": 640
       },

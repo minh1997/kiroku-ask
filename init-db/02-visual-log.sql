@@ -1,4 +1,4 @@
--- Tables for the visual analysis (workflow 3 and extractor/ingest_video.py).
+-- Tables for the visual analysis (workflow 7 and extractor/ingest_video.py).
 -- Runs automatically the first time Postgres starts. For an EXISTING database, run it by hand:
 --   docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d livestream -f /docker-entrypoint-initdb.d/02-visual-log.sql'
 -- Safe to run any number of times (IF NOT EXISTS).

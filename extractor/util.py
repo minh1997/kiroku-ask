@@ -7,7 +7,7 @@ import subprocess
 import unicodedata
 from pathlib import Path
 
-# Each transcript line covers ~30 seconds, the same as workflow 1, so the agent's tools
+# Each transcript line covers ~30 seconds, the same as workflow 4, so the agent's tools
 # work the same way on YouTube videos and on local files.
 LINE_SECONDS = 30
 

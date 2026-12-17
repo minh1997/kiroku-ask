@@ -11,7 +11,7 @@ SET ROLE livestream_app;
 ALTER TABLE livestreams ADD COLUMN IF NOT EXISTS file_path TEXT;
 -- When OCR last ran (NULL = never)
 ALTER TABLE livestreams ADD COLUMN IF NOT EXISTS ocr_at TIMESTAMPTZ;
--- Where the data came from: 'youtube' (workflows 1/3) or 'file' (extractor tool)
+-- Where the data came from: 'youtube' or 'file' (a YouTube link or a file path in workflow 4, or the extractor tool)
 ALTER TABLE livestreams ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'youtube';
 
 -- Text read from the screen, grouped into spans in which the text does not change
