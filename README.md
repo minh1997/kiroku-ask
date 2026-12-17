@@ -20,11 +20,11 @@ kiroku-ask/
 │   ├── 02-visual-log.sql       # video_scenes (scene log) + video_links
 │   └── 03-local-video.sql      # screen_text (OCR) + columns for videos ingested from files
 ├── workflows/
-│   ├── 2-qa-chat.json                     # Q&A chat (9 Postgres tools + segment re-watch)
-│   ├── 4-ingest-local-transcription.json  # YouTube link or file path → local Whisper → summary
-│   └── 7-visual-analysis-agent.json       # video → frames → n8n AI agent with any chat model → scene log + links
+│   ├── 1-ingest-local-transcription.json  # YouTube link or file path → local Whisper → summary
+│   ├── 2-visual-analysis-agent.json       # video → frames → n8n AI agent with any chat model → scene log + links
+│   └── 3-qa-chat.json                     # Q&A chat (9 Postgres tools + segment re-watch)
 └── extractor/                  # RUNS ON YOUR MACHINE (NVIDIA GPU / Apple Silicon)
-    ├── transcribe_server.py    # local service that workflows 4 and 7 call
+    ├── transcribe_server.py    # local service that workflows 1 and 2 call
     ├── ingest_video.py         # optional command line: transcript + summary + OCR + scene log of a file
     └── README.md               # per-platform setup
 ```
@@ -33,9 +33,9 @@ kiroku-ask/
 
 | Workflow | What it does |
 |---|---|
-| **4 – Ingest with local transcription** | n8n form: a YouTube link (only the audio is downloaded, with yt-dlp) or the path of a video file → Whisper **on your own machine** (`extractor/transcribe_server.py`, Metal on Apple Silicon, CUDA on NVIDIA) → summary → `livestreams`. Nothing is sent to a cloud transcription service: if the local service is not running or fails, the workflow stops and says why. |
-| **7 – Visual analysis with an n8n AI agent** | The same link or path → the service picks still frames → an n8n AI agent describes them with any chat model that accepts images → scene log + links. |
-| **2 – Q&A chat** | Answers questions by date or title from the data above, through read-only tools. |
+| **1 – Ingest with local transcription** | n8n form: a YouTube link (only the audio is downloaded, with yt-dlp) or the path of a video file → Whisper **on your own machine** (`extractor/transcribe_server.py`, Metal on Apple Silicon, CUDA on NVIDIA) → summary → `livestreams`. Nothing is sent to a cloud transcription service: if the local service is not running or fails, the workflow stops and says why. |
+| **2 – Visual analysis with an n8n AI agent** | The same link or path → the service picks still frames → an n8n AI agent describes them with any chat model that accepts images → scene log + links. |
+| **3 – Q&A chat** | Answers questions by date or title from the data above, through read-only tools. |
 
 `extractor/ingest_video.py` is an optional command line for files, which also reads on-screen text (OCR); see `extractor/README.md`.
 
@@ -140,7 +140,7 @@ A tunnel drop does not lose work: `ingest_video.py` only opens a Postgres connec
 
 | Service | Where to get it | Notes |
 |---|---|---|
-| OpenAI | platform.openai.com | Summaries (workflow 4), the chat (workflow 2) and the frame descriptions (workflow 7). Each model node can be swapped for Gemini, Claude, a local model… (see section 6). |
+| OpenAI | platform.openai.com | Summaries (workflow 1), the frame descriptions (workflow 2) and the chat (workflow 3). Each model node can be swapped for Gemini, Claude, a local model… (see section 6). |
 | Gemini | aistudio.google.com → Get API key | Optional: only the `rewatch_segment` tool and `ingest_video.py`. With YouTube links it can only see **public** videos. |
 
 ## 3. Create credentials in n8n (Overview → Credentials → Create)
@@ -158,41 +158,41 @@ The host is `postgres` (the service name in docker-compose), **not** `localhost`
 
 Workflows → **Import from File** → pick each file in `workflows/`, then assign credentials to the nodes:
 
-**Workflow 2 – Q&A chat**
-
-- `Assistant model` → OpenAI
-- 9 Postgres tools → Postgres livestream (**read**): `find_by_date`, `find_by_title`, `read_transcript`, `list_recent`, `search_scenes`, `read_scene_log`, `read_moment`, `search_screen_text`, `list_links`
-- `rewatch_segment` → Gemini (public YouTube videos only)
-
-**Workflow 4 – Ingest with local transcription**
+**Workflow 1 – Ingest with local transcription**
 
 - `Section summary model`, `Overall summary model` → OpenAI
 - `Save to Postgres` → Postgres livestream (**write**)
 - The local nodes need no credential. They call `http://host.docker.internal:8765` (set in the *Prepare input* node).
 
-**Workflow 7 – Visual analysis with an n8n AI agent**
+**Workflow 2 – Visual analysis with an n8n AI agent**
 
 - `Look up video`, `Save scenes & links` → Postgres livestream (**write**)
 - `Vision model` → the credential of the chat model you attach (OpenAI by default, `gpt-5-mini`)
 
-Set the workflows you use to **Active**. Workflows 4 and 7 need n8n and the local service on the same machine; on a VPS they only work if you forward the service's port to the VPS.
+**Workflow 3 – Q&A chat**
+
+- `Assistant model` → OpenAI
+- 9 Postgres tools → Postgres livestream (**read**): `find_by_date`, `find_by_title`, `read_transcript`, `list_recent`, `search_scenes`, `read_scene_log`, `read_moment`, `search_screen_text`, `list_links`
+- `rewatch_segment` → Gemini (public YouTube videos only)
+
+Set the workflows you use to **Active**. Workflows 1 and 2 need n8n and the local service on the same machine; on a VPS they only work if you forward the service's port to the VPS.
 
 ## 5. Usage
 
-**Ingest a video (workflow 4):** first start the service on your machine and leave it running:
+**Ingest a video (workflow 1):** first start the service on your machine and leave it running:
 
 ```bash
 cd extractor && source .venv/bin/activate
 python transcribe_server.py      # http://127.0.0.1:8765, mlx-whisper on a Mac
 ```
 
-Then open the workflow 4 form, choose the language actually spoken (`vi`, `en`, `ja`, or `ja+en` for videos that switch between Japanese and English) and paste a YouTube link, or a file path on that machine such as `~/Movies/live.mp4`. n8n checks on the job every 15 seconds (for up to 6 hours). How long transcription takes depends on the chip and the Whisper model; `whisper-large-v3-turbo` is several times faster than `large-v3`. The transcript is summarized in 20-minute sections, then as a whole, and saved to `livestreams`.
+Then open the workflow 1 form, choose the language actually spoken (`vi`, `en`, `ja`, or `ja+en` for videos that switch between Japanese and English) and paste a YouTube link, or a file path on that machine such as `~/Movies/live.mp4`. n8n checks on the job every 15 seconds (for up to 6 hours). How long transcription takes depends on the chip and the Whisper model; `whisper-large-v3-turbo` is several times faster than `large-v3`. The transcript is summarized in 20-minute sections, then as a whole, and saved to `livestreams`.
 
 - Leave *Stream date* empty → it is taken from the actual start time on YouTube (or the file's date), converted to Vietnam time. Enter a date to override it (useful when a stream runs past midnight).
 - Follow progress in the **Executions** tab.
 - Ingesting the same video again **updates** the existing row instead of creating a duplicate.
 
-**Visual analysis (workflow 7):** after ingesting the video with workflow 4, keep the service running and paste the same link or file path into the workflow 7 form. The service only picks the frames (at most one every 3 seconds, only those that changed) and keeps them; n8n sends them, 10 at a time, to the **Describe frames** agent, so the model and the wording are chosen in n8n.
+**Visual analysis (workflow 2):** after ingesting the video with workflow 1, keep the service running and paste the same link or file path into the workflow 2 form. The service only picks the frames (at most one every 3 seconds, only those that changed) and keeps them; n8n sends them, 10 at a time, to the **Describe frames** agent, so the model and the wording are chosen in n8n.
 
 - Swap **Vision model** for any chat model node that accepts images: OpenAI, Google Gemini, Anthropic, Ollama, OpenRouter… For LM Studio or another OpenAI-compatible server, use an OpenAI credential with that server's Base URL (from Docker: `http://host.docker.internal:1234/v1`). The model's timeout is set to 10 minutes for slow local models.
 - Edit the prompt and the system message in the agent. Keep the JSON keys of the system message: the **Check reply** node reads them, tidies the scenes, and asks again (3 attempts, 20 seconds apart) when the reply is not valid JSON or the model fails.
@@ -207,7 +207,7 @@ cd extractor
 python ingest_video.py ~/videos/live-10-11.mp4 --date 2026-11-10 --title "Live 10/11"
 ```
 
-**Q&A:** open workflow 2 → **Open chat**. Examples (ask in Vietnamese or English):
+**Q&A:** open workflow 3 → **Open chat**. Examples (ask in Vietnamese or English):
 
 - "What was yesterday's video about?" → lookup by date
 - "Did the lipstick stream mention the price?" → lookup by **title**, then read the transcript
@@ -226,11 +226,11 @@ To embed the chat elsewhere: enable *Make Chat Publicly Available* on the chat n
 - **Change model:** delete a *… model* node (OpenAI) and connect a Google Gemini / Anthropic Chat Model node in its place. A small model (gpt-5-mini, Gemini Flash…) is enough for section summaries; the overall summary, the assistant and the frame descriptions may use a stronger one.
 - **Section length:** change `CHUNK_MS` in the *Split into 20-minute sections* node (default 20 minutes).
 - **Prompts:** edit them directly in *Summarize each section*, *Overall summary*, *Describe frames* and the System Message of *Livestream assistant*.
-- **Auto-ingest new livestreams:** add a workflow with a *Schedule Trigger* + YouTube Data API (`search?channelId=…&eventType=completed&type=video`) to find new streams and call workflow 4 (change its form trigger to an *Execute Workflow Trigger*, or call it through a Webhook).
+- **Auto-ingest new livestreams:** add a workflow with a *Schedule Trigger* + YouTube Data API (`search?channelId=…&eventType=completed&type=video`) to find new streams and call workflow 1 (change its form trigger to an *Execute Workflow Trigger*, or call it through a Webhook).
 
 ## 7. Cost & accuracy of the visual analysis
 
-- Workflow 7 sends at most one frame every 3 seconds, and only frames that changed, so a video that changes little costs little. Measured with a strong cloud model on a fast-cut 720p video: about 25,000 tokens per minute of video at **High** detail.
+- Workflow 2 sends at most one frame every 3 seconds, and only frames that changed, so a video that changes little costs little. Measured with a strong cloud model on a fast-cut 720p video: about 25,000 tokens per minute of video at **High** detail.
 - To read **links in the address bar** or small text on slides, choose **High** detail. **Low** is enough for questions about clothing, colours and objects, at about half the tokens.
 - The cost is paid **once** at analysis time; Q&A afterwards only reads Postgres, so it is very cheap.
 - AI-written timestamps may be a few seconds off; the YouTube link in the answer lets you check quickly.
@@ -245,21 +245,21 @@ If you need it later, switch the Docker image to `pgvector/pgvector`, add a vect
 | Symptom | Cause / fix |
 |---|---|
 | Postgres says `password authentication failed` | Changing passwords in .env **after** the first start has no effect — change them with `ALTER USER … PASSWORD …` or delete the volume (loses data). |
-| The agent says the stream has no visual analysis | Run workflow 7 for that video. |
+| The agent says the stream has no visual analysis | Run workflow 2 for that video. |
 | `extractor` cannot connect to Postgres | Is the SSH tunnel still running? Does `PG_DSN` use the tunnel's local port (`5433`)? Try `psql "$PG_DSN" -c 'select 1'`. |
 | n8n is not reachable on the domain | Does DNS point at the VPS, are ports 80/443 open, did you start with `--profile https`? See `docker compose logs caddy`. |
-| Workflow 4 or 7: `the service is not reachable at http://host.docker.internal:8765` | `transcribe_server.py` is not running, or listens on another port. Check `curl localhost:8765/health`. On Linux, start it with `--host 172.17.0.1`. |
-| Workflow 7: `Video not found in the database` | Ingest the video first, and enter the same link or file path. |
-| Workflow 7: `Picking frames failed: ... running older code` | Stop `transcribe_server.py` (Ctrl+C) and start it again. |
-| Workflow 7: `Describing request n/m ... failed 3 times: the model failed: ...` | The chat model's credential, model name or server is wrong, or it hit a rate limit. Fix it and run the workflow again; nothing was saved. |
-| Workflow 7: `... failed 3 times: no scene JSON in the reply` | The model does not follow the JSON format: try a stronger model, or check that the system message still describes the JSON keys. |
-| Workflow 4: `File not found on the machine running the transcription service` | The path is resolved on the machine running the service, not inside Docker. Use an absolute path (`~/...` works). |
-| Workflow 4: `Unsupported language: ja+en` | The transcription service is running older code. Stop it (Ctrl+C) and start it again. |
+| Workflow 1 or 2: `the service is not reachable at http://host.docker.internal:8765` | `transcribe_server.py` is not running, or listens on another port. Check `curl localhost:8765/health`. On Linux, start it with `--host 172.17.0.1`. |
+| Workflow 2: `Video not found in the database` | Ingest the video first, and enter the same link or file path. |
+| Workflow 2: `Picking frames failed: ... running older code` | Stop `transcribe_server.py` (Ctrl+C) and start it again. |
+| Workflow 2: `Describing request n/m ... failed 3 times: the model failed: ...` | The chat model's credential, model name or server is wrong, or it hit a rate limit. Fix it and run the workflow again; nothing was saved. |
+| Workflow 2: `... failed 3 times: no scene JSON in the reply` | The model does not follow the JSON format: try a stronger model, or check that the system message still describes the JSON keys. |
+| Workflow 1: `File not found on the machine running the transcription service` | The path is resolved on the machine running the service, not inside Docker. Use an absolute path (`~/...` works). |
+| Workflow 1: `Unsupported language: ja+en` | The transcription service is running older code. Stop it (Ctrl+C) and start it again. |
 | Parts of the transcript are missing or make no sense | The wrong language was chosen, or the video mixes languages → ingest it again with the right one (`ja+en` for Japanese and English). |
-| Workflow 4: `Rate limit reached` / `at capacity` while summarizing | Sections are summarized one at a time; failed ones are tried again every minute, up to 20 rounds. If it still fails, run the workflow again later with the same link and language: the transcript is kept on disk, only the summary is redone. |
-| Workflow 4: `Could not summarize section ...` | A permanent error (wrong key, unknown model). Fix the model node, then run the workflow again; the transcript is kept. |
-| Workflow 4: `still active after 6 hours` (or `still queued`) | Very long video, a slow CPU-only backend, or other jobs ahead in the queue. Raise the `1440` limit in *Local job finished?* or use a smaller Whisper model. |
-| Workflow 4: `the service was restarted while the job was running` | Jobs live in the service's memory. Run the workflow again. |
+| Workflow 1: `Rate limit reached` / `at capacity` while summarizing | Sections are summarized one at a time; failed ones are tried again every minute, up to 20 rounds. If it still fails, run the workflow again later with the same link and language: the transcript is kept on disk, only the summary is redone. |
+| Workflow 1: `Could not summarize section ...` | A permanent error (wrong key, unknown model). Fix the model node, then run the workflow again; the transcript is kept. |
+| Workflow 1: `still active after 6 hours` (or `still queued`) | Very long video, a slow CPU-only backend, or other jobs ahead in the queue. Raise the `1440` limit in *Local job finished?* or use a smaller Whisper model. |
+| Workflow 1: `the service was restarted while the job was running` | Jobs live in the service's memory. Run the workflow again. |
 | The agent does not use `search_screen_text` | That video has no OCR data (`ocr_at` is empty). Only `ingest_video.py` reads on-screen text. |
 | A tool returns nothing although data exists | Check the `stream_date` column (Vietnam time) — a 6 a.m. stream in Vietnam is the previous day in UTC; the workflow converts this automatically. |
 

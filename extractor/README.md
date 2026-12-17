@@ -108,7 +108,7 @@ python ingest_video.py video.mp4 --asr none --visual none                # redo 
 
 CTranslate2 (the engine behind faster-whisper) has no Metal backend, so on a Mac faster-whisper only runs on the CPU — that is why `mlx-whisper` exists for Apple Silicon.
 
-## 6. Local service for n8n (workflows 4 and 7)
+## 6. Local service for n8n (workflows 1 and 2)
 
 `transcribe_server.py` lets n8n use the Whisper on this machine. n8n runs in Docker, where a Mac's GPU is not available, so the service runs natively and n8n calls it over HTTP.
 
@@ -118,20 +118,20 @@ python transcribe_server.py                    # listens on 127.0.0.1:8765
 python transcribe_server.py --whisper-model mlx-community/whisper-large-v3-turbo   # faster on a Mac
 ```
 
-The same service also picks the frames for workflow 7 (see below).
+The same service also picks the frames for workflow 2 (see below).
 
-Keep it running while you use workflow 4 or 7. It needs no database access and no API key: it takes a YouTube link (downloads only the audio with yt-dlp) or a file path on this machine, runs Whisper, and returns the segments; n8n does the summary and writes to Postgres. Jobs run one at a time and are kept in memory only, so restarting the service forgets unfinished ones.
+Keep it running while you use workflow 1 or 2. It needs no database access and no API key: it takes a YouTube link (downloads only the audio with yt-dlp) or a file path on this machine, runs Whisper, and returns the segments; n8n does the summary and writes to Postgres. Jobs run one at a time and are kept in memory only, so restarting the service forgets unfinished ones.
 
 - The first job downloads the Whisper model (about 3 GB for large-v3).
 - n8n in Docker Desktop (Mac/Windows) reaches the service at `http://host.docker.internal:8765`. On Linux, `docker-compose.yml` maps that name to the host; start the service with `--host 172.17.0.1` (the Docker bridge address) so containers can reach it, and never with `0.0.0.0` on a machine exposed to the Internet.
-- Finished transcripts are kept in `~/.cache/kiroku-ask/transcripts` (change it with `KIROKU_CACHE_DIR`). Running workflow 4 again with the same video, language and Whisper model reuses them instead of transcribing again. Delete the folder to transcribe afresh; a file that changed is transcribed again by itself.
+- Finished transcripts are kept in `~/.cache/kiroku-ask/transcripts` (change it with `KIROKU_CACHE_DIR`). Running workflow 1 again with the same video, language and Whisper model reuses them instead of transcribing again. Delete the folder to transcribe afresh; a file that changed is transcribed again by itself.
 - Check it: `curl localhost:8765/health`.
 
 | Option | Default | Notes |
 |---|---|---|
 | `--asr` | `auto` | `mlx-whisper` on Apple Silicon, `faster-whisper` elsewhere |
 | `--whisper-model` | see `--whisper-model` above | |
-| `--host`, `--port` | `127.0.0.1`, `8765` | If you change the port, also change `LOCAL_ASR_URL` in the *Prepare input* node of workflow 4 and `LOCAL_URL` in that of workflow 7 |
+| `--host`, `--port` | `127.0.0.1`, `8765` | If you change the port, also change `LOCAL_ASR_URL` in the *Prepare input* node of workflow 1 and `LOCAL_URL` in that of workflow 2 |
 
 ### Scene log with a vision model from the command line
 
@@ -157,9 +157,9 @@ Command line: `python ingest_video.py video.mp4 --asr none --ocr none --visual g
 
 One group of 10 frames takes 20 seconds to 3 minutes (Gemma 4 12B, 8-bit, MLX, Apple Silicon, about 16 tokens per second) instead of a few seconds through the gateway. A reply is capped at 6,000 tokens, because a small model sometimes repeats itself without end; a cut-off reply is asked for again (5 attempts). LM Studio answers with the model that is loaded even when the name differs, so check that it is a vision model. Command line: `python ingest_video.py video.mp4 --asr none --ocr none --visual local`.
 
-### Frames for an n8n AI agent (workflow 7)
+### Frames for an n8n AI agent (workflow 2)
 
-For workflow 7 the service picks the frames exactly as `vision.py` does and keeps them as JPEG files in `~/.cache/kiroku-ask/frames/<job>` (change it with `KIROKU_FRAMES_DIR`); n8n downloads them from `/jobs/<job>/frames/<second>.jpg` and sends them to its own AI agent, so no vision variable is needed here. The workflow deletes them when it finishes or gives up. Frames left behind (n8n stopped halfway, say) are deleted when the job is forgotten (after 50 newer jobs) and every time the service starts. Expect roughly 50–150 KB per frame at **High** detail (an estimate; a 240p test video took 19 KB), so tens of MB for a 2-hour stream.
+For workflow 2 the service picks the frames exactly as `vision.py` does and keeps them as JPEG files in `~/.cache/kiroku-ask/frames/<job>` (change it with `KIROKU_FRAMES_DIR`); n8n downloads them from `/jobs/<job>/frames/<second>.jpg` and sends them to its own AI agent, so no vision variable is needed here. The workflow deletes them when it finishes or gives up. Frames left behind (n8n stopped halfway, say) are deleted when the job is forgotten (after 50 newer jobs) and every time the service starts. Expect roughly 50–150 KB per frame at **High** detail (an estimate; a 240p test video took 19 KB), so tens of MB for a 2-hour stream.
 
 Jobs share one queue, so a transcription waits while a scene log is being made. Picking frames takes only a few minutes, because the model is called by n8n afterwards.
 

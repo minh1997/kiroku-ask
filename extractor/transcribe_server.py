@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""kiroku-ask local service, called by n8n workflows 4 (transcription) and 7 (frames for the scene log).
+"""kiroku-ask local service, called by n8n workflows 1 (transcription) and 2 (frames for the scene log).
 
 Runs natively on your machine (not in Docker) so Whisper can use the GPU: Metal on an
 Apple Silicon Mac via mlx-whisper, CUDA on an NVIDIA PC via faster-whisper. n8n, inside
@@ -18,10 +18,10 @@ API (JSON):
                       gateway or local = LM Studio; default gateway; used by ingest_video.py); the
                       job result has "scenes", "links" and "vision_model" instead of "content" and "lang"
     POST /jobs        {"task": "frames", "source": ..., "title": ..., "detail": "high" | "low"}
-                      only picks the frames, for workflow 7 (an n8n AI agent describes them); the
+                      only picks the frames, for workflow 2 (an n8n AI agent describes them); the
                       job result has "batches": [{"index", "start", "end", "frames": [second, ...]}]
     GET  /jobs/<id>/frames/<second>.jpg   one frame of a finished "frames" job
-    DELETE /jobs/<id>/frames              delete that job's frames (workflow 7 does it at the end)
+    DELETE /jobs/<id>/frames              delete that job's frames (workflow 2 does it at the end)
     GET  /jobs/<id>   -> {"job_id", "status": queued|active|completed|failed, "error",
                           "lang", "content": [{"text", "offset", "duration"}], "video": {...}}
 
@@ -267,7 +267,7 @@ def worker(store: JobStore, backend: str, model: str | None) -> None:
 
 
 class Server(ThreadingHTTPServer):
-    # Workflow 7 fetches a request's 10 frames at once; the default backlog of 5 refuses some
+    # Workflow 2 fetches a request's 10 frames at once; the default backlog of 5 refuses some
     request_queue_size = 64
 
 

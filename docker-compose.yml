@@ -65,7 +65,7 @@ services:
       - "127.0.0.1:5678:5678"
     volumes:
       - n8n_data:/home/node/.n8n
-    # Lets workflows 4 and 7 reach the transcription service running natively on this machine
+    # Lets workflows 1 and 2 reach the transcription service running natively on this machine
     # (extractor/transcribe_server.py) at http://host.docker.internal:8765.
     # Docker Desktop (Mac/Windows) provides this name already; this line adds it on Linux.
     extra_hosts:

@@ -5,7 +5,7 @@ Unlike gemini.py the model never gets the video: ffmpeg extracts frames on this 
 only those are sent. It therefore works for private files too, but sees no motion and hears
 no sound.
 
-prepare_frames() does only the first half (pick the frames, keep them on disk) for workflow 7,
+prepare_frames() does only the first half (pick the frames, keep them on disk) for workflow 2,
 where an n8n AI agent describes them with whatever chat model is attached to it.
 
 Two backends, chosen per job ("gateway" unless stated), each set by environment variables:
@@ -315,7 +315,7 @@ def unique_links(links: list[dict]) -> list[dict]:
 
 def prepare_frames(video: Path, total_seconds: int, detail: str, out_dir: Path) -> list[dict]:
     """Pick the frames as scene_log() does and save them in out_dir as <second>.jpg, for a
-    caller that asks the model itself (workflow 7). Return the requests to make:
+    caller that asks the model itself (workflow 2). Return the requests to make:
     [{"index", "start", "end", "frames": [second, ...]}], in the order of the video."""
     height = HEIGHTS[detail]
     tmp = Path(tempfile.mkdtemp(prefix="vision_"))
