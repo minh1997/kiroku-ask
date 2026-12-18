@@ -61,7 +61,7 @@ The Q&A agent only uses the **read-only** user, so even if the model calls a too
 
 Video files **never pass through the VPS**: the personal machine processes them and writes only text (transcript, summary, OCR text, scene log, links) to Postgres on the VPS. See [Running on a VPS](#running-on-a-vps).
 
-The videos and users are Vietnamese, so summaries, scene descriptions and agent answers are produced in Vietnamese; prompts and code are in English.
+Summaries are written in English (change `SUMMARY_LANGUAGE` in the *Prepare input* node of workflow 1). The users are Vietnamese, so scene descriptions are in Vietnamese and the agent answers in the user's language; prompts and code are in English.
 
 ---
 
@@ -225,6 +225,7 @@ To embed the chat elsewhere: enable *Make Chat Publicly Available* on the chat n
 
 - **Change model:** delete a *… model* node (OpenAI) and connect a Google Gemini / Anthropic Chat Model node in its place. A small model (gpt-5-mini, Gemini Flash…) is enough for section summaries; the overall summary, the assistant and the frame descriptions may use a stronger one.
 - **Section length:** change `CHUNK_MS` in the *Split into 20-minute sections* node (default 20 minutes).
+- **Summary language:** `SUMMARY_LANGUAGE` in the *Prepare input* node of workflow 1 (default `English`; e.g. `Vietnamese`, `Japanese`).
 - **Prompts:** edit them directly in *Summarize each section*, *Overall summary*, *Describe frames* and the System Message of *Livestream assistant*.
 - **Auto-ingest new livestreams:** add a workflow with a *Schedule Trigger* + YouTube Data API (`search?channelId=…&eventType=completed&type=video`) to find new streams and call workflow 1 (change its form trigger to an *Execute Workflow Trigger*, or call it through a Webhook).
 
