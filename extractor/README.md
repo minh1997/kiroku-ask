@@ -133,21 +133,9 @@ Keep it running while you use workflow 1 or 2. It needs no database access and n
 | `--whisper-model` | see `--whisper-model` above | |
 | `--host`, `--port` | `127.0.0.1`, `8765` | If you change the port, also change `LOCAL_ASR_URL` in the *Prepare input* node of workflow 1 and `LOCAL_URL` in that of workflow 2 |
 
-### Scene log with a vision model from the command line
-
-`ingest_video.py --visual gateway` (and the service's `visual` task) extracts frames, keeps those that changed and sends them in groups of 10 to a vision model behind an OpenAI-compatible API (`vision.py`). Configure it in the terminal first:
-
-| Variable | Default | Notes |
-|---|---|---|
-| `VISION_BASE_URL` | `http://127.0.0.1:20128/v1` | The service runs on the host, so this is `127.0.0.1`, not `host.docker.internal` |
-| `VISION_MODEL` | `codex/gpt-5.6-sol` | Must accept images |
-| `VISION_API_KEY` | | Only if the gateway requires one |
-
-Command line: `python ingest_video.py video.mp4 --asr none --ocr none --visual gateway`.
-
 ### Scene log with a model in LM Studio from the command line
 
-`--visual local` does the same with a vision model running in LM Studio on this machine. Load a model that accepts images and start LM Studio's local server; the defaults match Gemma 4 12B on port 1234:
+`--visual local` extracts frames, keeps those that changed and sends them in groups of 10 to a vision model running in LM Studio on this machine (`vision.py`). Load a model that accepts images and start LM Studio's local server; the defaults match Gemma 4 12B on port 1234:
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -155,7 +143,7 @@ Command line: `python ingest_video.py video.mp4 --asr none --ocr none --visual g
 | `LOCAL_VISION_MODEL` | `google/gemma-4-12b` | The id shown by `curl localhost:1234/v1/models`; must accept images |
 | `LOCAL_VISION_API_KEY` | | Only if you turned on authentication in LM Studio |
 
-One group of 10 frames takes 20 seconds to 3 minutes (Gemma 4 12B, 8-bit, MLX, Apple Silicon, about 16 tokens per second) instead of a few seconds through the gateway. A reply is capped at 6,000 tokens, because a small model sometimes repeats itself without end; a cut-off reply is asked for again (5 attempts). LM Studio answers with the model that is loaded even when the name differs, so check that it is a vision model. Command line: `python ingest_video.py video.mp4 --asr none --ocr none --visual local`.
+One group of 10 frames takes 20 seconds to 3 minutes (Gemma 4 12B, 8-bit, MLX, Apple Silicon, about 16 tokens per second). A reply is capped at 6,000 tokens, because a small model sometimes repeats itself without end; a cut-off reply is asked for again (5 attempts). LM Studio answers with the model that is loaded even when the name differs, so check that it is a vision model. Command line: `python ingest_video.py video.mp4 --asr none --ocr none --visual local`.
 
 ### Frames for an n8n AI agent (workflow 2)
 

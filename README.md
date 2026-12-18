@@ -61,7 +61,7 @@ The Q&A agent only uses the **read-only** user, so even if the model calls a too
 
 Video files **never pass through the VPS**: the personal machine processes them and writes only text (transcript, summary, OCR text, scene log, links) to Postgres on the VPS. See [Running on a VPS](#running-on-a-vps).
 
-Summaries are written in English (change `SUMMARY_LANGUAGE` in the *Prepare input* node of workflow 1). The users are Vietnamese, so scene descriptions are in Vietnamese and the agent answers in the user's language; prompts and code are in English.
+Summaries are written in English (change `SUMMARY_LANGUAGE` in the *Prepare input* node of workflow 1). Scene descriptions are in English too (edit the prompt of *Describe frames* in workflow 2); scene logs made before 2026-12-18 are in Vietnamese, so the agent searches with keywords in both languages. The agent answers in the user's language; prompts and code are in English.
 
 ---
 

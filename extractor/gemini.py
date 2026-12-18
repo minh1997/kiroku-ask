@@ -14,7 +14,7 @@ BASE_URL = "https://generativelanguage.googleapis.com"
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 # Language Gemini writes descriptions, keywords and summaries in. The n8n agent searches
 # this text with keywords in the same language, so keep it consistent across videos.
-OUTPUT_LANGUAGE = "Vietnamese"
+OUTPUT_LANGUAGE = "English"  # summaries and scene log
 
 
 def _key() -> str:
@@ -318,7 +318,7 @@ TRANSCRIPT_SCHEMA = {
 }
 
 
-def transcribe(audio_chunks: list[tuple[int, Path]], language: str = OUTPUT_LANGUAGE) -> list[dict]:
+def transcribe(audio_chunks: list[tuple[int, Path]], language: str = "Vietnamese") -> list[dict]:
     """Transcribe each audio chunk. Return [{start, text}] in seconds of the original file."""
     out: list[dict] = []
     for i, (start, f) in enumerate(audio_chunks, 1):

@@ -48,10 +48,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--whisper-model", help="Whisper model name (default: see asr.DEFAULT_MODELS)")
     p.add_argument("--ocr", default="auto", choices=["auto", "paddleocr", "easyocr", "none"],
                    help="OCR engine for on-screen text")
-    p.add_argument("--visual", default="gemini", choices=["gemini", "gateway", "local", "none"],
-                   help="Write the visual scene log: gemini watches the uploaded video, gateway "
-                        "sends still frames to an OpenAI-compatible API, local to a model in "
-                        "LM Studio on this machine (see vision.py)")
+    p.add_argument("--visual", default="gemini", choices=["gemini", "local", "none"],
+                   help="Write the visual scene log: gemini watches the uploaded video, local "
+                        "sends still frames to a model in LM Studio on this machine (see vision.py)")
     p.add_argument("--no-summary", dest="summary", action="store_false",
                    help="Skip summarizing the transcript with Gemini")
 
@@ -145,10 +144,9 @@ def main(argv: list[str] | None = None) -> int:
         print("\n[3/4] Skipping OCR.")
 
     # ---------------------------------------------------- Visual scene log
-    if args.visual in ("gateway", "local"):
-        print(f"\n[4/4] Writing the visual scene log ({vision.model_name(args.visual)})...")
-        scenes, links = vision.scene_log(video, total_seconds, title, args.resolution,
-                                         backend=args.visual)
+    if args.visual == "local":
+        print(f"\n[4/4] Writing the visual scene log ({vision.model_name()})...")
+        scenes, links = vision.scene_log(video, total_seconds, title, args.resolution)
         db.write_step("scene log", lambda conn: db.save_scenes(conn, video_id, scenes, links))
         print(f"  Saved {len(scenes)} scenes and {len(links)} links.")
     elif args.visual == "gemini":

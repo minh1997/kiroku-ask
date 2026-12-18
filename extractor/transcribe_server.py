@@ -12,11 +12,6 @@ API (JSON):
     GET  /health      -> {"status": "ok", "backend": ..., "model": ..., "queued": n}
     POST /jobs        {"source": "<YouTube URL or file path>", "language": "vi" | "en" | "ja" | "ja+en"}
                       -> 202 {"job_id": ..., "status": "queued"}
-    POST /jobs        {"task": "visual", "source": ..., "title": ..., "detail": "high" | "low",
-                       "vision": "gateway" | "local"}
-                      scene log from still frames, see vision.py ("vision" picks the model:
-                      gateway or local = LM Studio; default gateway; used by ingest_video.py); the
-                      job result has "scenes", "links" and "vision_model" instead of "content" and "lang"
     POST /jobs        {"task": "frames", "source": ..., "title": ..., "detail": "high" | "low"}
                       only picks the frames, for workflow 2 (an n8n AI agent describes them); the
                       job result has "batches": [{"index", "start", "end", "frames": [second, ...]}]
@@ -25,8 +20,7 @@ API (JSON):
     GET  /jobs/<id>   -> {"job_id", "status": queued|active|completed|failed, "error",
                           "lang", "content": [{"text", "offset", "duration"}], "video": {...}}
 
-"content" uses the same shape as the Supadata transcript API (offset/duration in
-milliseconds), so the workflow handles both sources with the same code. Jobs run one at a
+"content" holds the transcript segments (offset/duration in milliseconds). Jobs run one at a
 time (a single GPU) and live in memory: restarting the service forgets them. Finished transcripts
 are also kept on disk, so running a workflow again after a later step failed (a rate limit
 while summarizing, say) does not transcribe again. Delete the folder to start afresh.
@@ -63,7 +57,7 @@ KEEP_FINISHED_JOBS = 50
 CACHE_DIR = Path(os.environ.get("KIROKU_CACHE_DIR") or "~/.cache/kiroku-ask/transcripts").expanduser()
 CACHE_VERSION = 1  # raise it when a code change makes old transcripts obsolete
 FRAMES_DIR = Path(os.environ.get("KIROKU_FRAMES_DIR") or "~/.cache/kiroku-ask/frames").expanduser()
-TASKS = ("transcribe", "visual", "frames")
+TASKS = ("transcribe", "frames")
 
 
 def frames_dir(job_id: str) -> Path:
@@ -217,9 +211,9 @@ def run_job(job: dict, backend: str, model: str | None) -> dict:
     return result
 
 
-def run_visual_job(job: dict, progress) -> dict:
-    """Download the picture (if needed), then describe it ("visual") or only keep its frames
-    ("frames"). Return the job result fields."""
+def run_frames_job(job: dict) -> dict:
+    """Download the picture (if needed), pick its frames and keep them for workflow 2.
+    Return the job result fields."""
     kind, source = resolve_source(job["source"])
     with tempfile.TemporaryDirectory(prefix="kiroku_") as tmp:
         if kind == "youtube":
@@ -230,15 +224,10 @@ def run_visual_job(job: dict, progress) -> dict:
             media = Path(source)
             title = job["title"] or media.stem
         total = util.probe_duration(media)
-        if job["task"] == "frames":
-            print(f"[{job['job_id'][:8]}] picking frames of {total}s", flush=True)
-            batches = vision.prepare_frames(media, total, job["detail"], frames_dir(job["job_id"]))
-            return {"batches": batches, "title": title, "duration_seconds": total,
-                    "frame_count": sum(len(b["frames"]) for b in batches)}
-        backend = job.get("vision") or "gateway"
-        print(f"[{job['job_id'][:8]}] describing {total}s with {vision.model_name(backend)}", flush=True)
-        scenes, links = vision.scene_log(media, total, title, job["detail"], progress, backend)
-    return {"scenes": scenes, "links": links, "vision_model": vision.model_name(backend)}
+        print(f"[{job['job_id'][:8]}] picking frames of {total}s", flush=True)
+        batches = vision.prepare_frames(media, total, job["detail"], frames_dir(job["job_id"]))
+    return {"batches": batches, "title": title, "duration_seconds": total,
+            "frame_count": sum(len(b["frames"]) for b in batches)}
 
 
 def worker(store: JobStore, backend: str, model: str | None) -> None:
@@ -250,13 +239,12 @@ def worker(store: JobStore, backend: str, model: str | None) -> None:
         store.update(job_id, status="active", started_at=time.time())
         t0 = time.time()
         try:
-            if job["task"] in ("visual", "frames"):
-                result = run_visual_job(
-                    job, lambda i, n: store.update(job_id, progress=f"{i}/{n}"))
+            if job["task"] == "frames":
+                result = run_frames_job(job)
             else:
                 result = run_job(job, backend, model)
             store.update(job_id, status="completed", finished_at=time.time(), **result)
-            done = result.get("content") or result.get("scenes") or result.get("batches") or []
+            done = result.get("content") or result.get("batches") or []
             print(f"[{job_id[:8]}] done: {len(done)} {'requests' if job['task'] == 'frames' else 'segments'} "
                   f"in {time.time() - t0:.0f}s", flush=True)
         except Exception as e:  # report every failure to n8n instead of crashing the worker
@@ -343,18 +331,14 @@ def make_handler(store: JobStore, backend: str, model: str | None):
                 asr.parse_languages(language)
                 task = str(body.get("task") or "transcribe")
                 detail = str(body.get("detail") or "high")
-                vision_backend = str(body.get("vision") or "gateway")
                 if task not in TASKS:
                     raise ValueError(f"Unknown task: {task!r} (expected {', '.join(TASKS)})")
                 if detail not in vision.HEIGHTS:
                     raise ValueError(f"Unknown detail: {detail!r} (expected high or low)")
-                if vision_backend not in vision.BACKENDS:
-                    raise ValueError(f"Unknown vision: {vision_backend!r} "
-                                     f"(expected {' or '.join(vision.BACKENDS)})")
             except (ValueError, json.JSONDecodeError) as e:
                 return self._send(400, {"error": str(e)})
             job = store.add(source, task=task, language=language, detail=detail,
-                            vision=vision_backend, title=str(body.get("title") or ""))
+                            title=str(body.get("title") or ""))
             print(f"[{job['job_id'][:8]}] queued: {source}", flush=True)
             self._send(202, {"job_id": job["job_id"], "status": job["status"]})
 
