@@ -8,6 +8,11 @@ import datetime as dt
 import re
 from pathlib import Path
 
+import util
+
+# A download this much shorter than YouTube's own duration is treated as broken
+MIN_COMPLETE = 0.97
+
 YOUTUBE_ID_PATTERNS = [
     re.compile(r"(?:[?&]v=|/live/|/shorts/|/embed/|youtu\.be/)([A-Za-z0-9_-]{11})"),
 ]
@@ -51,6 +56,14 @@ def _fetch(url: str, out_dir: Path, fmt: str) -> tuple[Path, dict]:
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
+        # yt-dlp skips fragments it cannot fetch by default, which can leave a recording cut
+        # short without any error; retry them, then fail instead
+        "skip_unavailable_fragments": False,
+        "fragment_retries": 10,
+        "retries": 10,
+        # YouTube needs a JavaScript runtime to hand out working links; yt-dlp only looks
+        # for deno by default, Node.js is used when deno is not installed
+        "js_runtimes": {"deno": {}, "node": {}},
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -59,6 +72,14 @@ def _fetch(url: str, out_dir: Path, fmt: str) -> tuple[Path, dict]:
         info = ydl.extract_info(url, download=True)
         downloads = info.get("requested_downloads") or []
         path = Path(downloads[0]["filepath"] if downloads else ydl.prepare_filename(info))
+
+    expected = info.get("duration")
+    if expected:
+        got = util.probe_duration(path)
+        if got < expected * MIN_COMPLETE:
+            raise RuntimeError(
+                f"The download stopped at {got}s of {int(expected)}s (YouTube broke off the "
+                "transfer). Run the workflow again.")
 
     upload_date = info.get("upload_date")  # YYYYMMDD
     meta = {

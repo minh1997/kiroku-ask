@@ -3,5 +3,7 @@ requests>=2.32
 psycopg[binary]>=3.2
 pillow>=10.4
 numpy>=1.26
-# Download YouTube audio for the local transcription service (workflow 1)
-yt-dlp>=2025.1
+# Download YouTube audio (workflow 1) and video (workflow 2) for the local service.
+# [default] adds yt-dlp-ejs, which YouTube downloads now need. YouTube changes often: when
+# downloads fail with HTTP 403, update it with  pip install -U "yt-dlp[default]"
+yt-dlp[default]>=2026.12.12

@@ -23,7 +23,7 @@ docker compose exec postgres sh -c \
 
 ## 2. Install
 
-You need **ffmpeg** and **Python 3.10+**.
+You need **ffmpeg**, **Python 3.10+** and, for YouTube links, **Node.js** or **deno** (yt-dlp runs YouTube's JavaScript with it).
 
 **PC with an NVIDIA GPU**
 
@@ -125,6 +125,7 @@ Keep it running while you use workflow 1 or 2. It needs no database access and n
 - The first job downloads the Whisper model (about 3 GB for large-v3).
 - n8n in Docker Desktop (Mac/Windows) reaches the service at `http://host.docker.internal:8765`. On Linux, `docker-compose.yml` maps that name to the host; start the service with `--host 172.17.0.1` (the Docker bridge address) so containers can reach it, and never with `0.0.0.0` on a machine exposed to the Internet.
 - Finished transcripts are kept in `~/.cache/kiroku-ask/transcripts` (change it with `KIROKU_CACHE_DIR`). Running workflow 1 again with the same video, language and Whisper model reuses them instead of transcribing again. Delete the folder to transcribe afresh; a file that changed is transcribed again by itself.
+- YouTube downloads failing with `HTTP Error 403: Forbidden`, or stopping early: update yt-dlp with `pip install -U "yt-dlp[default]"` and start the service again. YouTube changes often, so this is needed every few months.
 - Check it: `curl localhost:8765/health`.
 
 | Option | Default | Notes |
