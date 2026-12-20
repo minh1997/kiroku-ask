@@ -91,7 +91,7 @@
         "descriptionType": "manual",
         "toolDescription": "Read the full transcript (with [hh:mm:ss] timestamps) of one livestream by video_id. Use only when the summary is not enough for a detailed question.",
         "operation": "executeQuery",
-        "query": "SELECT title, url, file_path, stream_date, transcript\nFROM livestreams\nWHERE video_id = $1;",
+        "query": "SELECT title, url, file_path, stream_date::text AS stream_date, transcript\nFROM livestreams\nWHERE video_id = $1;",
         "options": {
           "queryReplacement": "={{ [ $fromAI('video_id', 'video_id from find_by_date or find_by_title', 'string') ] }}"
         }
@@ -111,7 +111,7 @@
         "descriptionType": "manual",
         "toolDescription": "List the 30 most recent stored livestreams (date, start time, title, video_id, source). No parameters.",
         "operation": "executeQuery",
-        "query": "SELECT stream_date,\n       to_char(started_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI') AS start_time,\n       title, video_id, source\nFROM livestreams\nORDER BY stream_date DESC, started_at DESC NULLS LAST\nLIMIT 30;",
+        "query": "SELECT stream_date::text AS stream_date,\n       to_char(started_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'HH24:MI') AS start_time,\n       title, video_id, source\nFROM livestreams\nORDER BY livestreams.stream_date DESC, started_at DESC NULLS LAST\nLIMIT 30;",
         "options": {}
       },
       "id": "2dd9d40e-8bdd-46a8-908f-93e0ed21cf35",
@@ -259,7 +259,7 @@
         "descriptionType": "manual",
         "toolDescription": "Find videos by TITLE when the user does not give a date. Parameter: a few words from the title in the title's own language, as the user wrote them, not translated; Vietnamese WITH diacritics (need not be exact or in order). Results are ranked by matching words. Returns date, title, video_id, source (youtube/file) and whether a scene log / OCR is available.",
         "operation": "executeQuery",
-        "query": "WITH k AS (\n  SELECT DISTINCT trim(x) AS kw\n  FROM regexp_split_to_table(coalesce($1, ''), '[\\s,]+') AS x\n  WHERE length(trim(x)) >= 2\n), v AS (\n  SELECT l.*,\n         (SELECT count(*) FROM k WHERE coalesce(l.title, '') ILIKE '%' || k.kw || '%') AS match_count,\n         coalesce(l.title, '') ILIKE '%' || trim($1) || '%' AS whole_phrase\n  FROM livestreams l\n)\nSELECT video_id, stream_date, title, url, file_path, source,\n       round(duration_seconds / 60.0) AS duration_minutes,\n       visual_analyzed_at,\n       ocr_at,\n       match_count,\n       left(coalesce(summary, ''), 300) AS summary_excerpt\nFROM v\nWHERE match_count > 0\nORDER BY whole_phrase DESC, match_count DESC, stream_date DESC\nLIMIT 20;",
+        "query": "WITH k AS (\n  SELECT DISTINCT trim(x) AS kw\n  FROM regexp_split_to_table(coalesce($1, ''), '[\\s,]+') AS x\n  WHERE length(trim(x)) >= 2\n), v AS (\n  SELECT l.*,\n         (SELECT count(*) FROM k WHERE coalesce(l.title, '') ILIKE '%' || k.kw || '%') AS match_count,\n         coalesce(l.title, '') ILIKE '%' || trim($1) || '%' AS whole_phrase\n  FROM livestreams l\n)\nSELECT video_id, stream_date::text AS stream_date, title, url, file_path, source,\n       round(duration_seconds / 60.0) AS duration_minutes,\n       visual_analyzed_at,\n       ocr_at,\n       match_count,\n       left(coalesce(summary, ''), 300) AS summary_excerpt\nFROM v\nWHERE match_count > 0\nORDER BY whole_phrase DESC, match_count DESC, v.stream_date DESC\nLIMIT 20;",
         "options": {
           "queryReplacement": "={{ [ $fromAI('title_words', 'A few words from the video title, e.g. son môi', 'string') ] }}"
         }
