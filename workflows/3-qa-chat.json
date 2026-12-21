@@ -40,6 +40,7 @@
           "mode": "list",
           "value": "gpt-5-mini"
         },
+        "responsesApiEnabled": false,
         "options": {}
       },
       "id": "48c135fa-6cac-48c5-8626-e5de0a9ef809",

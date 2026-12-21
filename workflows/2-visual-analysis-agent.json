@@ -336,6 +336,7 @@
           "mode": "list",
           "value": "gpt-5-mini"
         },
+        "responsesApiEnabled": false,
         "options": {
           "timeout": 600000,
           "maxRetries": 2

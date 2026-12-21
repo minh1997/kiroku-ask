@@ -256,6 +256,7 @@
           "mode": "list",
           "value": "gpt-5-mini"
         },
+        "responsesApiEnabled": false,
         "options": {}
       },
       "id": "0127d980-36f9-4486-a0e5-fb1fd8a6b971",
@@ -303,6 +304,7 @@
           "mode": "list",
           "value": "gpt-5-mini"
         },
+        "responsesApiEnabled": false,
         "options": {}
       },
       "id": "40b46764-1874-452f-900e-1dcba6526d6f",
