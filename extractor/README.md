@@ -1,6 +1,6 @@
 # kiroku-ask extractor: ingest video files on your machine
 
-Runs **on your own machine** (PC with an NVIDIA GPU or Apple Silicon Mac), not in Docker, so it can use the GPU. It reads a video file and writes the results as text to the Postgres of the n8n stack — usually on a VPS, reached through an SSH tunnel. The video file never passes through the VPS.
+This tool runs on your own machine (Windows, Linux or an Apple Silicon Mac) and outside Docker, so it can use the GPU. An NVIDIA GPU is recommended on Windows and Linux; without one, Whisper runs on the CPU and is much slower. Intel Macs are not supported. It reads a video file and writes the results as text to the Postgres of the n8n stack, which is usually on a VPS and reached through an SSH tunnel. The video file never passes through the VPS.
 
 Each video becomes 4 kinds of data, all timestamped:
 
@@ -17,40 +17,70 @@ If Postgres was already running before, add the new tables (run once):
 
 ```bash
 cd ..   # back to the kiroku-ask folder
-docker compose exec postgres sh -c \
-  'psql -U "$POSTGRES_USER" -d livestream -f /docker-entrypoint-initdb.d/03-local-video.sql'
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d livestream -f /docker-entrypoint-initdb.d/03-local-video.sql'
 ```
 
 ## 2. Install
 
-You need **ffmpeg**, **Python 3.10+** and, for YouTube links, **Node.js** or **deno** (yt-dlp runs YouTube's JavaScript with it).
+Install Python 3.10+ and ffmpeg first; the commands for each system are under *What to install first* in the [main README](../README.md#what-to-install-first). Then run the commands for your system in the `extractor` folder.
 
-**PC with an NVIDIA GPU**
+They also install deno, which yt-dlp uses to run YouTube's JavaScript. If you already have Node.js 22 or newer you can leave `deno` out. The `nodejs` package of Ubuntu 24.04 is version 18, which is too old.
 
-```bash
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -r requirements-nvidia.txt
+**Windows** (PowerShell)
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements-nvidia.txt deno
 ```
 
-PaddleOCR needs `paddlepaddle` or `paddlepaddle-gpu` installed separately to match your CUDA version — see https://www.paddlepaddle.org.cn/install/quick. If it will not install, use EasyOCR: `pip install easyocr` and run with `--ocr easyocr`.
+If PowerShell refuses to run `Activate.ps1`, run `Set-ExecutionPolicy -Scope Process RemoteSigned` in the same window and try again.
+
+With an NVIDIA GPU, also install the two libraries Whisper needs (cuBLAS and cuDNN 9 for CUDA 12). The extractor finds them by itself:
+
+```powershell
+pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
+```
+
+**Linux**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-nvidia.txt deno
+```
+
+With an NVIDIA GPU, also install cuBLAS and cuDNN 9 for CUDA 12, and tell Linux where they are:
+
+```bash
+pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
+export LD_LIBRARY_PATH=$(python3 -c 'import os, nvidia.cublas, nvidia.cudnn; print(os.path.dirname(nvidia.cublas.__path__[0]) + "/cublas/lib:" + os.path.dirname(nvidia.cudnn.__path__[0]) + "/cudnn/lib")')
+```
+
+The `export` line only lasts for the current terminal. Run it again, with `.venv` active, before you start the extractor in a new one.
 
 **Apple Silicon Mac**
 
 ```bash
-brew install ffmpeg
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-mac.txt
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-mac.txt deno
 ```
 
-Libraries are imported lazily: you only need the ones for the backends you actually use.
+**Without an NVIDIA GPU** on Windows or Linux, use the same `requirements-nvidia.txt` and skip the NVIDIA libraries. A smaller model helps on a CPU, for example `--whisper-model small`, at the cost of accuracy.
+
+On the first transcription the extractor prints `ASR: faster-whisper on GPU (float16)` when it uses the GPU, or `GPU not available (...)` when it falls back to the CPU.
+
+**OCR on Windows and Linux** is only used by the command line (section 4), not by the n8n workflows. PaddleOCR needs `paddlepaddle` or `paddlepaddle-gpu` installed separately to match your CUDA version; see https://www.paddlepaddle.org.cn/install/quick. If it will not install, use EasyOCR: `pip install easyocr` and run with `--ocr easyocr`.
+
+Libraries are imported lazily, so you only need the ones for the backends you use.
 
 ## 3. Connect to Postgres and set environment variables
 
-**Postgres on a VPS** (the usual case): open an SSH tunnel in a separate terminal and leave it running while you ingest:
+If Postgres is on a VPS (the usual case), open an SSH tunnel in a separate terminal and leave it running while you ingest:
 
 ```bash
-ssh -N -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes \
-    -L 5433:127.0.0.1:5432 user@VPS_IP
+ssh -N -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -L 5433:127.0.0.1:5432 user@VPS_IP
 ```
 
 Then, in the terminal where you run the tool:
@@ -62,18 +92,25 @@ export PG_DSN='postgresql://livestream_app:PASSWORD@127.0.0.1:5433/livestream'
 # export GEMINI_MODEL='gemini-3.8-flash'
 ```
 
-- `PASSWORD` is `LIVESTREAM_APP_PASSWORD` from the `.env` file on the VPS. If it contains special characters (`@`, `:`, `/`, `#`…) they must be URL-encoded, e.g. `@` → `%40`.
-- **Postgres on this same machine** (local docker compose): use port `5432` instead of `5433`, no tunnel needed.
-- Other options (Tailscale/WireGuard, an exposed port with an allowlist): see *Running on a VPS* in the main README.
+In PowerShell on Windows:
+
+```powershell
+$env:GEMINI_API_KEY = '...'
+$env:PG_DSN = 'postgresql://livestream_app:PASSWORD@127.0.0.1:5433/livestream'
+```
+
+- `PASSWORD` is `LIVESTREAM_APP_PASSWORD` from the `.env` file on the VPS. If it contains special characters (`@`, `:`, `/`, `#`…) they must be URL-encoded; `@` becomes `%40`, for example.
+- If Postgres runs on this same machine (local docker compose), use port `5432` instead of `5433`. You do not need a tunnel.
+- For other options (Tailscale/WireGuard, an exposed port with an allowlist), see *Running on a VPS* in the main README.
 
 The tool adds TCP keepalive settings to `PG_DSN` (`keepalives`, `keepalives_idle=30`, `keepalives_interval=10`, `keepalives_count=3`, `connect_timeout=15`) so a dead connection is detected in about a minute instead of hanging. Parameters you set yourself in `PG_DSN` are left untouched.
 
-**Tunnel dropped halfway?** Each step (transcript, OCR, scene log) finishes completely before it opens a Postgres connection, writes in a single transaction, commits and closes — no connection is held while OCR or an upload runs for tens of minutes. If the connection is lost while writing, the tool retries 3 times (waiting 10 s, then 20 s); just reopen the tunnel. Steps that were already written stay as they are; to run a missing step, use the `none` flags in section 4.
+If the tunnel drops halfway, reopen it. When the connection is lost during a write, the tool retries 3 times (waiting 10 s, then 20 s). Each step (transcript, OCR, scene log) finishes completely before it opens a Postgres connection, then writes in a single transaction, commits and closes, so no connection is held while OCR or an upload runs for tens of minutes. Steps that were already written stay as they are; to run a missing step, use the `none` flags in section 4.
 
 ## 4. Run
 
 ```bash
-# PC with an NVIDIA GPU
+# Windows or Linux
 python ingest_video.py ~/videos/live-10-11.mp4 --date 2026-11-10 --title "Live 10/11"
 
 # Apple Silicon Mac (mlx-whisper is picked automatically)
@@ -85,7 +122,7 @@ python ingest_video.py video.mp4 --asr gemini
 
 Without `--date` the file's modification date is used. Without `--title` the file name is used.
 
-Running the same file again **updates** the existing row instead of creating a duplicate. You can also re-run a single step:
+Running the same file again updates the existing row instead of creating a duplicate. You can also re-run a single step:
 
 ```bash
 python ingest_video.py video.mp4 --asr none --ocr none --visual gemini   # redo only the scene log
@@ -106,27 +143,29 @@ python ingest_video.py video.mp4 --asr none --visual none                # redo 
 | `--scene-chunk-seconds` | `600` | Length of each chunk sent to Gemini. Lower to `300` on MAX_TOKENS errors. |
 | `--no-summary` | | Skip the summary step |
 
-CTranslate2 (the engine behind faster-whisper) has no Metal backend, so on a Mac faster-whisper only runs on the CPU — that is why `mlx-whisper` exists for Apple Silicon.
+CTranslate2 (the engine behind faster-whisper) has no Metal backend, so on a Mac faster-whisper only runs on the CPU. Apple Silicon uses `mlx-whisper` for that reason.
 
 ## 6. Local service for n8n (workflows 1 and 2)
 
 `transcribe_server.py` lets n8n use the Whisper on this machine. n8n runs in Docker, where a Mac's GPU is not available, so the service runs natively and n8n calls it over HTTP.
 
+Activate `.venv` as in section 2, then:
+
 ```bash
-source .venv/bin/activate
-python transcribe_server.py                    # listens on 127.0.0.1:8765
+python transcribe_server.py                    # Windows and Mac: listens on 127.0.0.1:8765
+python transcribe_server.py --host 172.17.0.1  # Linux: listens on the Docker bridge address
 python transcribe_server.py --whisper-model mlx-community/whisper-large-v3-turbo   # faster on a Mac
 ```
 
 The same service also picks the frames for workflow 2 (see below).
 
-Keep it running while you use workflow 1 or 2. It needs no database access and no API key: it takes a YouTube link (downloads only the audio with yt-dlp) or a file path on this machine, runs Whisper, and returns the segments; n8n does the summary and writes to Postgres. Jobs run one at a time and are kept in memory only, so restarting the service forgets unfinished ones.
+Keep it running while you use workflow 1 or 2. It needs no database access and no API key. You give it a YouTube link (it downloads only the audio, with yt-dlp) or a file path on this machine; it runs Whisper and returns the segments, and n8n does the summary and writes to Postgres. Jobs run one at a time and are kept in memory only, so restarting the service forgets unfinished ones.
 
 - The first job downloads the Whisper model (about 3 GB for large-v3).
-- n8n in Docker Desktop (Mac/Windows) reaches the service at `http://host.docker.internal:8765`. On Linux, `docker-compose.yml` maps that name to the host; start the service with `--host 172.17.0.1` (the Docker bridge address) so containers can reach it, and never with `0.0.0.0` on a machine exposed to the Internet.
+- n8n in Docker Desktop (Mac/Windows) reaches the service at `http://host.docker.internal:8765`. On Linux, `docker-compose.yml` maps that name to the Docker bridge address, which is why the service has to listen on `172.17.0.1` there. Never use `0.0.0.0` on a machine exposed to the Internet. If ufw is on, let the containers in with `sudo ufw allow from 172.16.0.0/12 to any port 8765 proto tcp`.
 - Finished transcripts are kept in `~/.cache/kiroku-ask/transcripts` (change it with `KIROKU_CACHE_DIR`). Running workflow 1 again with the same video, language and Whisper model reuses them instead of transcribing again. Delete the folder to transcribe afresh; a file that changed is transcribed again by itself.
-- YouTube downloads failing with `HTTP Error 403: Forbidden`, or stopping early: update yt-dlp with `pip install -U "yt-dlp[default]"` and start the service again. YouTube changes often, so this is needed every few months.
-- Check it: `curl localhost:8765/health`.
+- If YouTube downloads fail with `HTTP Error 403: Forbidden` or stop early, update yt-dlp with `pip install -U "yt-dlp[default]"` and start the service again. YouTube changes often, so this is needed every few months.
+- To check that it is running: `curl http://localhost:8765/health`, or `curl http://172.17.0.1:8765/health` on Linux.
 
 | Option | Default | Notes |
 |---|---|---|
@@ -144,21 +183,21 @@ Keep it running while you use workflow 1 or 2. It needs no database access and n
 | `LOCAL_VISION_MODEL` | `google/gemma-4-12b` | The id shown by `curl localhost:1234/v1/models`; must accept images |
 | `LOCAL_VISION_API_KEY` | | Only if you turned on authentication in LM Studio |
 
-One group of 10 frames takes 20 seconds to 3 minutes (Gemma 4 12B, 8-bit, MLX, Apple Silicon, about 16 tokens per second). A reply is capped at 6,000 tokens, because a small model sometimes repeats itself without end; a cut-off reply is asked for again (5 attempts). LM Studio answers with the model that is loaded even when the name differs, so check that it is a vision model. Command line: `python ingest_video.py video.mp4 --asr none --ocr none --visual local`.
+One group of 10 frames takes 20 seconds to 3 minutes (Gemma 4 12B, 8-bit, MLX, Apple Silicon, about 16 tokens per second). A reply is capped at 6,000 tokens, because a small model sometimes repeats itself without end; a cut-off reply is asked for again (5 attempts). LM Studio answers with the model that is loaded even when the name differs, so check that it is a vision model. To run it: `python ingest_video.py video.mp4 --asr none --ocr none --visual local`.
 
 ### Frames for an n8n AI agent (workflow 2)
 
-For workflow 2 the service picks the frames exactly as `vision.py` does and keeps them as JPEG files in `~/.cache/kiroku-ask/frames/<job>` (change it with `KIROKU_FRAMES_DIR`); n8n downloads them from `/jobs/<job>/frames/<second>.jpg` and sends them to its own AI agent, so no vision variable is needed here. The workflow deletes them when it finishes or gives up. Frames left behind (n8n stopped halfway, say) are deleted when the job is forgotten (after 50 newer jobs) and every time the service starts. Expect roughly 50–150 KB per frame at **High** detail (an estimate; a 240p test video took 19 KB), so tens of MB for a 2-hour stream.
+For workflow 2 the service picks the frames exactly as `vision.py` does and keeps them as JPEG files in `~/.cache/kiroku-ask/frames/<job>` (change it with `KIROKU_FRAMES_DIR`); n8n downloads them from `/jobs/<job>/frames/<second>.jpg` and sends them to its own AI agent, so no vision variable is needed here. The workflow deletes them when it finishes or gives up. Frames left behind, for example when n8n stops halfway, are deleted when the job is forgotten (after 50 newer jobs) and every time the service starts. Expect roughly 50 to 150 KB per frame at **High** detail (an estimate; a 240p test video took 19 KB), so tens of MB for a 2-hour stream.
 
 Jobs share one queue, so a transcription waits while a scene log is being made. Picking frames takes only a few minutes, because the model is called by n8n afterwards.
 
 ## 7. Languages and mixed-language videos
 
-Whisper transcribes in **one** language per call and can silently drop, translate or invent text for speech in any other language. Always set the language that is actually spoken: a wrong one still "succeeds", with a wrong transcript.
+Whisper transcribes in one language per call and can silently drop, translate or invent text for speech in any other language. Always set the language that is spoken in the video. With the wrong one the job still finishes, but the transcript is wrong.
 
 For videos in which the speakers switch between languages, join the codes with `+`: `ja+en`. The audio is cut at short pauses, Whisper guesses the language of each piece (choosing only among the given languages), and each stretch is transcribed in its own language (`mixed_language.py`).
 
-- It works for switches **between sentences**. An English word inside a Japanese sentence stays in the Japanese stretch and may be written in katakana.
+- It works for switches between sentences. An English word inside a Japanese sentence stays in the Japanese stretch and may be written in katakana.
 - Very short interjections (under half a second) next to a switch can be lost.
 - It is slower, because the language of every piece has to be detected. Use a single language when the video has only one.
 - It needs a multilingual model, so do not combine it with PhoWhisper.
@@ -169,16 +208,16 @@ For videos in which the speakers switch between languages, join the codes with `
 A 2-hour video at 1 frame per second gives 7,200 images, but most of them are near-identical. The tool:
 
 1. Extracts frames with ffmpeg.
-2. Computes a **dHash** for each frame and drops frames that look almost the same as the previous kept one (while still keeping at least one frame every 30 seconds).
+2. Computes a dHash for each frame and drops frames that look almost the same as the previous kept one (while still keeping at least one frame every 30 seconds).
 3. OCRs the remaining frames.
-4. Merges consecutive frames with the same text into one `start_sec`–`end_sec` row.
+4. Merges consecutive frames with the same text into one row with a `start_sec` and an `end_sec`.
 5. Extracts URLs with a regex over a list of domain suffixes, skipping strings made only of digits and dots (so a price like `990.000` is not mistaken for a link).
 
 Step 2 only saves time; step 4 decides the final result, so a low `--hash-threshold` still gives correct output, just more slowly.
 
 ## 9. Notes
 
-- Gemini can only process **public videos** when given a YouTube link, but an **uploaded file** has no such restriction — which is why the file path works for private videos too.
+- Given a YouTube link, Gemini can only process public videos. An uploaded file has no such restriction, so private videos work when you ingest the file.
 - Files uploaded to Gemini are kept for 48 hours and then deleted automatically; the tool also deletes them as soon as it is done.
 - Very long videos are best split first, since the upload can take a long time.
-- Gemini charges for the amount of video watched, paid **once** at ingest time. Q&A afterwards only reads Postgres.
+- Gemini charges for the amount of video watched, paid once at ingest time. Q&A afterwards only reads Postgres.

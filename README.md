@@ -65,17 +65,59 @@ Summaries are written in English (change `SUMMARY_LANGUAGE` in the *Prepare inpu
 
 ---
 
+## What to install first
+
+kiroku-ask runs on Windows 10/11, Linux and Macs with Apple Silicon. Intel Macs are not supported.
+
+n8n and Postgres only need Docker, so that is all a VPS has to have. The machine that transcribes the videos also needs Python 3.10 or newer and ffmpeg.
+
+**Windows** (PowerShell)
+
+```powershell
+winget install Docker.DockerDesktop
+winget install Git.Git
+winget install Python.Python.3.12
+winget install Gyan.FFmpeg
+```
+
+Open a new PowerShell window afterwards so it finds the new programs, and start Docker Desktop.
+
+**Mac with Apple Silicon** ([Homebrew](https://brew.sh))
+
+```bash
+brew install --cask docker-desktop
+brew install git python ffmpeg
+```
+
+Start Docker Desktop.
+
+**Linux** (Ubuntu/Debian)
+
+```bash
+sudo apt install git ffmpeg python3-venv
+```
+
+Install Docker Engine with the Compose plugin by following https://docs.docker.com/engine/install/.
+
 ## 1. Start
+
+The same commands work in PowerShell and in a Mac or Linux terminal, except that Windows uses `python` instead of `python3`:
 
 ```bash
 git clone https://github.com/minh1997/kiroku-ask.git
 cd kiroku-ask
 cp .env.example .env
-openssl rand -hex 32      # paste the output into N8N_ENCRYPTION_KEY
-# change the passwords in .env
-docker compose up -d
-docker compose logs postgres | grep "Created database livestream"
+python3 -c "import secrets; print(secrets.token_hex(32))"
 ```
+
+Paste the key it prints into `N8N_ENCRYPTION_KEY` in `.env` and change the passwords there. Then start the containers:
+
+```bash
+docker compose up -d
+docker compose logs postgres
+```
+
+On the first start the log contains `Created database livestream.`
 
 Open http://localhost:5678 and create the owner account. (On a VPS, read [Running on a VPS](#running-on-a-vps) first.)
 
@@ -114,8 +156,7 @@ If nginx/Caddy is already installed on the VPS, drop `--profile https` and point
 On the personal machine, open a separate terminal and leave it running while you ingest:
 
 ```bash
-ssh -N -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes \
-    -L 5433:127.0.0.1:5432 user@VPS_IP
+ssh -N -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -L 5433:127.0.0.1:5432 user@VPS_IP
 ```
 
 Local port `5433` avoids clashing with a Postgres that may already run on the personal machine. Then:
@@ -124,7 +165,11 @@ Local port `5433` avoids clashing with a Postgres that may already run on the pe
 export PG_DSN='postgresql://livestream_app:PASSWORD@127.0.0.1:5433/livestream'
 ```
 
-Windows: OpenSSH ships with Windows 10/11; run the same command in PowerShell (`$env:PG_DSN = '...'`).
+On Windows, OpenSSH ships with Windows 10/11, so the `ssh` command works in PowerShell. Set the variable with:
+
+```powershell
+$env:PG_DSN = 'postgresql://livestream_app:PASSWORD@127.0.0.1:5433/livestream'
+```
 
 A tunnel drop does not lose work: `ingest_video.py` only opens a Postgres connection **after** each step has finished, writes + commits and closes right away, and retries 3 times if the connection is lost. Just reopen the tunnel while it waits. For a tunnel that reconnects by itself, use `autossh -M 0 -N -o ServerAliveInterval=30 -L 5433:127.0.0.1:5432 user@VPS_IP`.
 
@@ -179,14 +224,35 @@ Set the workflows you use to **Active**. Workflows 1 and 2 need n8n and the loca
 
 ## 5. Usage
 
-**Ingest a video (workflow 1):** first start the service on your machine and leave it running:
+**Ingest a video (workflow 1):** the first time, install the service by following section 2 of [extractor/README.md](extractor/README.md#2-install). Then start it from the `kiroku-ask` folder and leave it running.
 
-```bash
-cd extractor && source .venv/bin/activate
-python transcribe_server.py      # http://127.0.0.1:8765, mlx-whisper on a Mac
+Windows (PowerShell):
+
+```powershell
+cd extractor
+.venv\Scripts\Activate.ps1
+python transcribe_server.py
 ```
 
-Then open the workflow 1 form, choose the language actually spoken (`vi`, `en`, `ja`, or `ja+en` for videos that switch between Japanese and English) and paste a YouTube link, or a file path on that machine such as `~/Movies/live.mp4`. n8n checks on the job every 15 seconds (for up to 6 hours). How long transcription takes depends on the chip and the Whisper model; `whisper-large-v3-turbo` is several times faster than `large-v3`. The transcript is summarized in 20-minute sections, then as a whole, and saved to `livestreams`.
+Mac:
+
+```bash
+cd extractor
+source .venv/bin/activate
+python transcribe_server.py
+```
+
+Linux, where the service has to listen on the Docker bridge address so that n8n can reach it:
+
+```bash
+cd extractor
+source .venv/bin/activate
+python transcribe_server.py --host 172.17.0.1
+```
+
+With an NVIDIA GPU on Linux, run the `export LD_LIBRARY_PATH` line from that section before the last command.
+
+Then open the workflow 1 form, choose the language actually spoken (`vi`, `en`, `ja`, or `ja+en` for videos that switch between Japanese and English) and paste a YouTube link, or a file path on that machine such as `~/Movies/live.mp4` or `C:\Users\you\Videos\live.mp4` (without the quotation marks that *Copy as path* adds on Windows). n8n checks on the job every 15 seconds (for up to 6 hours). How long transcription takes depends on the chip and the Whisper model; `whisper-large-v3-turbo` is several times faster than `large-v3`. The transcript is summarized in 20-minute sections, then as a whole, and saved to `livestreams`.
 
 - Leave *Stream date* empty → it is taken from the actual start time on YouTube (or the file's date), converted to Vietnam time. Enter a date to override it (useful when a stream runs past midnight).
 - Follow progress in the **Executions** tab.
@@ -249,12 +315,13 @@ If you need it later, switch the Docker image to `pgvector/pgvector`, add a vect
 | The agent says the stream has no visual analysis | Run workflow 2 for that video. |
 | `extractor` cannot connect to Postgres | Is the SSH tunnel still running? Does `PG_DSN` use the tunnel's local port (`5433`)? Try `psql "$PG_DSN" -c 'select 1'`. |
 | n8n is not reachable on the domain | Does DNS point at the VPS, are ports 80/443 open, did you start with `--profile https`? See `docker compose logs caddy`. |
-| Workflow 1 or 2: `the service is not reachable at http://host.docker.internal:8765` | `transcribe_server.py` is not running, or listens on another port. Check `curl localhost:8765/health`. On Linux, start it with `--host 172.17.0.1`. |
+| Workflow 1 or 2: `the service is not reachable at http://host.docker.internal:8765` | `transcribe_server.py` is not running, or listens on another port. Check `curl http://localhost:8765/health`. On Linux, start it with `--host 172.17.0.1` and check `curl http://172.17.0.1:8765/health` instead. |
+| Transcription is very slow and the service prints `GPU not available` | Whisper cannot load the NVIDIA libraries and runs on the CPU. Install cuBLAS and cuDNN as described in section 2 of `extractor/README.md`. |
 | Workflow 2: `Video not found in the database` | Ingest the video first, and enter the same link or file path. |
 | Workflow 2: `Picking frames failed: ... running older code` | Stop `transcribe_server.py` (Ctrl+C) and start it again. |
 | Workflow 2: `Describing request n/m ... failed 3 times: the model failed: ...` | The chat model's credential, model name or server is wrong, or it hit a rate limit. Fix it and run the workflow again; nothing was saved. |
 | Workflow 2: `... failed 3 times: no scene JSON in the reply` | The model does not follow the JSON format: try a stronger model, or check that the system message still describes the JSON keys. |
-| Workflow 1: `File not found on the machine running the transcription service` | The path is resolved on the machine running the service, not inside Docker. Use an absolute path (`~/...` works). |
+| Workflow 1: `File not found on the machine running the transcription service` | The path is resolved on the machine running the service, not inside Docker. Use an absolute path (`~/...` works), without quotation marks. |
 | Workflow 1: `Unsupported language: ja+en` | The transcription service is running older code. Stop it (Ctrl+C) and start it again. |
 | Parts of the transcript are missing or make no sense | The wrong language was chosen, or the video mixes languages → ingest it again with the right one (`ja+en` for Japanese and English). |
 | Workflow 1: `Rate limit reached` / `at capacity` while summarizing | Sections are summarized one at a time; failed ones are tried again every minute, up to 20 rounds. If it still fails, run the workflow again later with the same link and language: the transcript is kept on disk, only the summary is redone. |
@@ -267,7 +334,8 @@ If you need it later, switch the Docker image to `pgvector/pgvector`, add a vect
 **Back up the livestream data:**
 
 ```bash
-docker compose exec postgres pg_dump -U livestream_app livestream > livestream_backup.sql
+docker compose exec postgres pg_dump -U livestream_app -f /tmp/livestream_backup.sql livestream
+docker compose cp postgres:/tmp/livestream_backup.sql .
 ```
 
 Keep `N8N_ENCRYPTION_KEY`: without it n8n cannot decrypt the stored credentials.
