@@ -6,6 +6,7 @@
 - **Answers point to the moment:** every answer carries a `[hh:mm:ss]` timestamp, and YouTube videos get a link that jumps to that second.
 - **Layers per video:** transcript, summary and a visual scene log, plus every link seen on screen (on-screen text by OCR as well, with the optional command line).
 - **YouTube or local files:** a YouTube link or a video file is transcribed by Whisper on your own machine (Metal or CUDA); only text is sent to the server.
+- **Bring your own key (BYOK):** the n8n workflows call the AI models with your own API keys. Pick a provider for each step, or run a local model and use no key at all.
 - **Plain SQL, no vector database:** everything is stored in Postgres with timestamps; the AI agent reads it through read-only tools.
 
 Built with n8n, Postgres, Whisper and any chat model that reads images, running in Docker.
@@ -22,7 +23,7 @@ kiroku-ask/
 ├── workflows/
 │   ├── 1-ingest-local-transcription.json  # YouTube link or file path → local Whisper → summary
 │   ├── 2-visual-analysis-agent.json       # video → frames → n8n AI agent with any chat model → scene log + links
-│   └── 3-qa-chat.json                     # Q&A chat (9 Postgres tools + segment re-watch)
+│   └── 3-qa-chat.json                     # Q&A chat (9 Postgres tools)
 └── extractor/                  # RUNS ON YOUR MACHINE (NVIDIA GPU / Apple Silicon)
     ├── transcribe_server.py    # local service that workflows 1 and 2 call
     ├── ingest_video.py         # optional command line: transcript + summary + OCR + scene log of a file
@@ -69,35 +70,29 @@ Summaries are written in English (change `SUMMARY_LANGUAGE` in the *Prepare inpu
 
 kiroku-ask runs on Windows 10/11, Linux and Macs with Apple Silicon. Intel Macs are not supported.
 
-n8n and Postgres only need Docker, so that is all a VPS has to have. The machine that transcribes the videos also needs Python 3.10 or newer and ffmpeg.
+n8n and Postgres only need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose, so that is all a VPS has to have. The machine that transcribes the videos also needs Python 3.10 or newer and ffmpeg:
 
 **Windows** (PowerShell)
 
 ```powershell
-winget install Docker.DockerDesktop
 winget install Git.Git
 winget install Python.Python.3.12
 winget install Gyan.FFmpeg
 ```
 
-Open a new PowerShell window afterwards so it finds the new programs, and start Docker Desktop.
+Open a new PowerShell window afterwards so it finds the new programs.
 
 **Mac with Apple Silicon** ([Homebrew](https://brew.sh))
 
 ```bash
-brew install --cask docker-desktop
 brew install git python ffmpeg
 ```
-
-Start Docker Desktop.
 
 **Linux** (Ubuntu/Debian)
 
 ```bash
 sudo apt install git ffmpeg python3-venv
 ```
-
-Install Docker Engine with the Compose plugin by following https://docs.docker.com/engine/install/.
 
 ## 1. Start
 
@@ -181,19 +176,42 @@ A tunnel drop does not lose work: `ingest_video.py` only opens a Postgres connec
 | **Tailscale / WireGuard** | Your home IP changes, or you want an always-on link | Install on both the VPS and the personal machine. Bind Postgres to the VPS's Tailscale IP, e.g. `"100.x.y.z:5432:5432"` (never `0.0.0.0`), then `PG_DSN=...@100.x.y.z:5432/...`. Tailscale must be up before Docker, otherwise Postgres cannot bind that IP. |
 | **Expose port 5432 to the Internet** | Not recommended | Mandatory: firewall allowlist with only your IP, TLS on Postgres and `sslmode=verify-full` in `PG_DSN`, strong passwords. Bots scan port 5432 constantly. |
 
-## 2. API keys
+## 2. Bring your own key (BYOK)
 
-| Service | Where to get it | Notes |
-|---|---|---|
-| OpenAI | platform.openai.com | Summaries (workflow 1), the frame descriptions (workflow 2) and the chat (workflow 3). Each model node can be swapped for Gemini, Claude, a local model… (see section 6). |
-| Gemini | aistudio.google.com → Get API key | Optional: only the `rewatch_segment` tool and `ingest_video.py`. With YouTube links it can only see **public** videos. |
+The workflows come without any API key. You add your own in n8n, and the provider bills you directly. n8n encrypts the keys with `N8N_ENCRYPTION_KEY` and stores them in your Postgres. Transcription needs no key because Whisper runs on your machine.
+
+Each step has its own model node, so you can mix providers, for example a cheap model for the section summaries and a stronger one for the chat:
+
+| Workflow | Node | The model must | What the provider receives |
+|---|---|---|---|
+| 1 | `Section summary model` | handle text | The title and the transcript, 20 minutes at a time |
+| 1 | `Overall summary model` | handle text | The title and the section summaries |
+| 2 | `Vision model` | accept images | The title and still frames from the video |
+| 3 | `Assistant model` | support tool calling | Your questions, plus the summaries, transcripts and scene logs the tools look up |
+
+The four model nodes are set to OpenAI's `gpt-5-mini`, so one OpenAI key (platform.openai.com) is enough to run all three workflows.
+
+The optional command line `ingest_video.py` uses a Gemini key (aistudio.google.com → Get API key), read from an environment variable; see `extractor/README.md`.
+
+### Use another provider
+
+Delete the model node and connect the chat model node of your provider in its place, such as Google Gemini, Anthropic, OpenRouter, Mistral, DeepSeek, Groq, Azure OpenAI or AWS Bedrock. Then select your credential and a model in it.
+
+### Use a local model or an OpenAI-compatible server
+
+For Ollama, connect n8n's Ollama Chat Model node as above. LM Studio and other servers that offer the OpenAI API work with the existing nodes:
+
+1. Create an **OpenAI** credential. Set *Base URL* to the server's address and *API Key* to its key, or to any text if it does not check keys. n8n runs in Docker, so LM Studio on the same Mac or Windows machine is `http://host.docker.internal:1234/v1`.
+2. Select that credential in the existing model node and enter the model's name as the server lists it.
+3. Leave *Use Responses API* off. It is already off in these workflows, but n8n turns it on in a new OpenAI node, and LM Studio then answers `400 Required`.
+
+With Whisper and local models in all four nodes, the workflows send nothing to an AI provider. Small local models can struggle with the tool calls in workflow 3, so test that one first.
 
 ## 3. Create credentials in n8n (Overview → Credentials → Create)
 
 | Suggested name | Credential type | Settings |
 |---|---|---|
-| Gemini | **Header Auth** | Name: `x-goog-api-key` · Value: Gemini API key |
-| OpenAI | **OpenAI** | API key |
+| OpenAI | **OpenAI** | API key (for another provider, create its credential type instead; see section 2) |
 | Postgres livestream (write) | **Postgres** | Host `postgres` · Database `livestream` · User `livestream_app` · Password `LIVESTREAM_APP_PASSWORD` · Port 5432 · SSL disable |
 | Postgres livestream (read) | **Postgres** | Same, but User `livestream_reader` · Password `LIVESTREAM_READER_PASSWORD` |
 
@@ -205,20 +223,19 @@ Workflows → **Import from File** → pick each file in `workflows/`, then assi
 
 **Workflow 1 – Ingest with local transcription**
 
-- `Section summary model`, `Overall summary model` → OpenAI
+- `Section summary model`, `Overall summary model` → OpenAI, or the provider you chose
 - `Save to Postgres` → Postgres livestream (**write**)
 - The local nodes need no credential. They call `http://host.docker.internal:8765` (set in the *Prepare input* node).
 
 **Workflow 2 – Visual analysis with an n8n AI agent**
 
 - `Look up video`, `Save scenes & links` → Postgres livestream (**write**)
-- `Vision model` → the credential of the chat model you attach (OpenAI by default, `gpt-5-mini`)
+- `Vision model` → OpenAI, or the provider you chose
 
 **Workflow 3 – Q&A chat**
 
-- `Assistant model` → OpenAI
+- `Assistant model` → OpenAI, or the provider you chose
 - 9 Postgres tools → Postgres livestream (**read**): `find_by_date`, `find_by_title`, `read_transcript`, `list_recent`, `search_scenes`, `read_scene_log`, `read_moment`, `search_screen_text`, `list_links`
-- `rewatch_segment` → Gemini (public YouTube videos only)
 
 Set the workflows you use to **Active**. Workflows 1 and 2 need n8n and the local service on the same machine; on a VPS they only work if you forward the service's port to the VPS.
 
@@ -260,7 +277,7 @@ Then open the workflow 1 form, choose the language actually spoken (`vi`, `en`, 
 
 **Visual analysis (workflow 2):** after ingesting the video with workflow 1, keep the service running and paste the same link or file path into the workflow 2 form. The service only picks the frames (at most one every 3 seconds, only those that changed) and keeps them; n8n sends them, 10 at a time, to the **Describe frames** agent, so the model and the wording are chosen in n8n.
 
-- Swap **Vision model** for any chat model node that accepts images: OpenAI, Google Gemini, Anthropic, Ollama, OpenRouter… For LM Studio or another OpenAI-compatible server, use an OpenAI credential with that server's Base URL (from Docker: `http://host.docker.internal:1234/v1`). The model's timeout is set to 10 minutes for slow local models.
+- **Vision model** can be any chat model that accepts images (see [section 2](#2-bring-your-own-key-byok)). Its timeout is set to 10 minutes for slow local models.
 - Edit the prompt and the system message in the agent. Keep the JSON keys of the system message: the **Check reply** node reads them, tidies the scenes, and asks again (3 attempts, 20 seconds apart) when the reply is not valid JSON or the model fails.
 - Each group of 10 frames is one step you can open under Executions. The frames are deleted from the service when the workflow finishes or gives up; n8n keeps its copy with the execution (roughly 0.5–1.5 MB per group at **High** detail, an estimate) until executions are pruned after 14 days.
 - Only still frames are sent to the model: it sees no motion and hears no sound, so timestamps can be off by about 3 seconds and short shots can be missed.
@@ -289,7 +306,7 @@ To embed the chat elsewhere: enable *Make Chat Publicly Available* on the chat n
 
 ## 6. Customization
 
-- **Change model:** delete a *… model* node (OpenAI) and connect a Google Gemini / Anthropic Chat Model node in its place. A small model (gpt-5-mini, Gemini Flash…) is enough for section summaries; the overall summary, the assistant and the frame descriptions may use a stronger one.
+- **Change model:** see [section 2](#2-bring-your-own-key-byok). A small model (gpt-5-mini, Gemini Flash…) is enough for section summaries; the overall summary, the assistant and the frame descriptions may use a stronger one.
 - **Section length:** change `CHUNK_MS` in the *Split into 20-minute sections* node (default 20 minutes).
 - **Summary language:** `SUMMARY_LANGUAGE` in the *Prepare input* node of workflow 1 (default `English`; e.g. `Vietnamese`, `Japanese`).
 - **Prompts:** edit them directly in *Summarize each section*, *Overall summary*, *Describe frames* and the System Message of *Livestream assistant*.
@@ -301,7 +318,6 @@ To embed the chat elsewhere: enable *Make Chat Publicly Available* on the chat n
 - To read **links in the address bar** or small text on slides, choose **High** detail. **Low** is enough for questions about clothing, colours and objects, at about half the tokens.
 - The cost is paid **once** at analysis time; Q&A afterwards only reads Postgres, so it is very cheap.
 - AI-written timestamps may be a few seconds off; the YouTube link in the answer lets you check quickly.
-- The agent has a `rewatch_segment` tool that lets Gemini re-watch a segment of ≤ 3 minutes of a public YouTube video when the log lacks detail (needs a Gemini key; default model `gemini-3.8-flash`, set in the node's URL).
 
 **When do you need a vector database (pgvector)?** Only when the question **does not say which video** — e.g. "which video ever talked about product X?" — or to search by an example image. Asking by date or by title is faster and more accurate with SQL as it is now, because the agent reads all the data of that video rather than a few retrieved fragments.
 
