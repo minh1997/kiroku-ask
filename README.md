@@ -64,6 +64,138 @@ Video files **never pass through the VPS**: the personal machine processes them 
 
 Summaries are written in English (change `SUMMARY_LANGUAGE` in the *Prepare input* node of workflow 1). Scene descriptions are in English too (edit the prompt of *Describe frames* in workflow 2); scene logs made before 2026-12-18 are in Vietnamese, so the agent searches with keywords in both languages. The agent answers in the user's language; prompts and code are in English.
 
+## How the flows work
+
+Workflows 1 and 2 fill the database, and workflow 3 answers questions from it. The command line is a second way in for video files and does not go through n8n.
+
+```mermaid
+flowchart LR
+    yt(["YouTube link"])
+    file(["Video file"])
+    wf1["Workflow 1<br/>transcript + summary"]
+    wf2["Workflow 2<br/>scene log + links"]
+    cli["Command line<br/>ingest_video.py"]
+    db[("Postgres<br/>livestream")]
+    wf3["Workflow 3<br/>Q&A chat"]
+    user(["You"])
+
+    yt --> wf1
+    file --> wf1
+    wf1 --> db
+    wf1 -. "then, if you want<br/>the picture described" .-> wf2
+    wf2 --> db
+    file --> cli
+    cli --> db
+    db -->|read-only| wf3
+    wf3 <--> user
+```
+
+### Workflow 1: ingest a video
+
+```mermaid
+flowchart TD
+    form(["Form: link or file path, language"])
+    audio["Your machine: transcribe_server.py<br/>gets the audio (yt-dlp for YouTube)"]
+    whisper["Your machine: Whisper<br/>transcribes it"]
+    check{"Job finished?<br/>checked every 15 s, up to 6 hours"}
+    split["Split into 20-minute sections"]
+    sections["AI model: summarize each section"]
+    overall["AI model: overall summary"]
+    db[("livestreams")]
+    stop(["Stop and show the error"])
+
+    form --> audio
+    audio --> whisper
+    whisper --> check
+    check -->|"not yet"| check
+    check -->|failed| stop
+    check -->|done| split
+    split --> sections
+    sections -->|"rate limit or network error:<br/>wait 1 minute, retry"| sections
+    sections --> overall
+    overall -->|"same retry"| overall
+    sections -->|"other error, or<br/>20 failed rounds"| stop
+    overall -->|"same"| stop
+    overall --> db
+```
+
+### Workflow 2: describe the picture
+
+Run it after workflow 1, with the same link or path.
+
+```mermaid
+flowchart TD
+    form(["Form: same link or path, detail"])
+    lookup{"Video in the database?"}
+    frames["Your machine: transcribe_server.py<br/>picks the frames that changed"]
+    group["Take the next 10 frames"]
+    model["AI model: describe the frames"]
+    check{"Valid reply?"}
+    more{"More frames?"}
+    db[("video_scenes<br/>video_links")]
+    clean["Delete the frames"]
+    stop(["Stop and show the error"])
+
+    form --> lookup
+    lookup -->|no| stop
+    lookup -->|yes| frames
+    frames -->|failed| stop
+    frames -->|ready| group
+    group --> model
+    model --> check
+    check -->|"no: wait 20 s,<br/>up to 3 attempts"| model
+    check -->|"still no: delete the frames"| stop
+    check -->|yes| more
+    more -->|yes| group
+    more -->|no| db
+    db --> clean
+```
+
+### Workflow 3: ask questions
+
+```mermaid
+flowchart LR
+    user(["You"])
+    agent["Livestream assistant"]
+    model["AI model"]
+    memory["Conversation memory<br/>last 10 exchanges"]
+    subgraph tools["9 read-only Postgres tools"]
+        find["Find the video<br/>find_by_date, find_by_title, list_recent"]
+        speech["What was said<br/>read_transcript"]
+        picture["What was shown<br/>search_scenes, read_scene_log,<br/>search_screen_text, list_links"]
+        moment["Both at one moment<br/>read_moment"]
+    end
+    db[("Postgres")]
+
+    user -->|question| agent
+    agent -->|"answer with timestamps"| user
+    agent <--> model
+    agent <--> memory
+    agent <--> tools
+    tools <--> db
+```
+
+### Command line: a video file without n8n
+
+`ingest_video.py` does everything in one run and is the only way to get on-screen text (OCR). It uses Gemini for the summary and the scene log by default; see [extractor/README.md](extractor/README.md).
+
+```mermaid
+flowchart TD
+    file(["Video file"])
+    info["Save date, title and language"]
+    whisper["Whisper transcribes it"]
+    summary["Gemini: summary"]
+    ocr["OCR: on-screen text"]
+    scenes["Gemini watches the video: scene log<br/>(or a model in LM Studio)"]
+    db[("Postgres")]
+
+    file --> info --> whisper --> summary --> ocr --> scenes
+    info -.-> db
+    summary -. "transcript + summary" .-> db
+    ocr -. "text + links" .-> db
+    scenes -. "scenes + links" .-> db
+```
+
 ---
 
 ## What to install first
