@@ -1,15 +1,76 @@
-# kiroku-ask extractor: ingest video files on your machine
+# kiroku-ask extractor: process videos on your machine
 
-This tool runs on your own machine (Windows, Linux or an Apple Silicon Mac) and outside Docker, so it can use the GPU. An NVIDIA GPU is recommended on Windows and Linux; without one, Whisper runs on the CPU and is much slower. Intel Macs are not supported. It reads a video file and writes the results as text to the Postgres of the n8n stack, which is usually on a VPS and reached through an SSH tunnel. The video file never passes through the VPS.
+The programs in this folder run on your own machine (Windows, Linux or an Apple Silicon Mac) and outside Docker, so they can use the GPU. An NVIDIA GPU is recommended on Windows and Linux; without one, Whisper runs on the CPU and is much slower. Intel Macs are not supported.
 
-Each video becomes 4 kinds of data, all timestamped:
+There are two programs, and you only need one of them to get a video into the database:
+
+- `transcribe_server.py` is a local service that n8n calls. Workflows 1 and 2 need it.
+- `ingest_video.py` is a command line for video files. It does not use n8n and starts no workflow.
+
+## How the flows work
+
+| | n8n workflows 1 and 2 | Command line |
+|---|---|---|
+| You start it from | The form of each workflow in n8n | A terminal: `python ingest_video.py ...` |
+| Must be running | n8n, Postgres and `transcribe_server.py` | Postgres |
+| Video source | YouTube link or video file | Video file |
+| Transcript | Whisper on your machine | Whisper on your machine, or Gemini |
+| Summary | The models you chose in workflow 1 | Gemini |
+| Scene log | The model you chose in workflow 2 | Gemini, or a model in LM Studio |
+| On-screen text (OCR) | No | Yes |
+| API keys | n8n credentials | `GEMINI_API_KEY` in the terminal |
+| Writes to Postgres | n8n | The script itself, through `PG_DSN` |
+| Progress | **Executions** tab in n8n | The terminal |
+
+Both write to the same tables, and workflow 3 answers questions from those tables. It does not matter which way a video came in.
+
+### Workflow 1: transcript and summary
+
+1. You submit a YouTube link or a file path in the form, with the spoken language.
+2. n8n sends it to `transcribe_server.py`, which downloads the audio (YouTube only) and runs Whisper.
+3. n8n checks the job every 15 seconds until the transcript is ready, for up to 6 hours.
+4. n8n splits the transcript into 20-minute sections, summarizes each one, then writes an overall summary.
+5. n8n saves everything to `livestreams`.
+
+### Workflow 2: scene log
+
+Run it after the video is in the database, with the same link or path. It stops with an error if it cannot find the video.
+
+1. n8n looks the video up in `livestreams`.
+2. `transcribe_server.py` picks the still frames that changed, at most one every 3 seconds. For a YouTube link it downloads the video first.
+3. n8n fetches the frames and sends them to the vision model, 10 at a time. A failed group is tried up to 3 times.
+4. n8n saves the result to `video_scenes` and `video_links`, then tells the service to delete the frames.
+
+### Workflow 3: questions and answers
+
+The chat only reads Postgres. It needs neither `transcribe_server.py` nor the original video.
+
+### Command line: all steps in one run
+
+`ingest_video.py` runs these steps in order. The transcript and summary are saved together, then the on-screen text, then the scene log:
 
 | Step | How | Stored in |
 |---|---|---|
 | Transcript | Local Whisper, or Gemini | `livestreams.transcript` |
 | Summary | Gemini, 20-minute sections then merged | `livestreams.summary`, `section_summaries` |
 | On-screen text | ffmpeg + local OCR | `screen_text`, `video_links` |
-| Scene log | Gemini watches the uploaded file, 10-minute chunks | `video_scenes`, `video_links` |
+| Scene log | Gemini watches the uploaded file in 10-minute chunks, or a model in LM Studio describes still frames (`--visual local`) | `video_scenes`, `video_links` |
+
+With the default options the video file is uploaded to Gemini for the scene log. It never passes through the VPS: only text is written to Postgres.
+
+### Add OCR to a video from workflow 1
+
+If you ingested a video with workflow 1 and also want its on-screen text, run only the OCR step of the command line. This needs no Gemini key:
+
+```bash
+# The video was ingested from a file: use the same file name
+python ingest_video.py ~/videos/live-10-11.mp4 --asr none --visual none --date 2026-11-10 --title "Live 10/11"
+
+# The video was ingested from YouTube: use a downloaded copy and give the YouTube ID
+python ingest_video.py ~/videos/copy.mp4 --asr none --visual none --video-id=YOUTUBE_ID --date 2026-11-10 --title "Live 10/11"
+```
+
+Every run of the command line also rewrites the date, title and language of the video, even when it skips steps. Pass `--date` and `--title` each time (and `--language` if it is not `vi`), or they go back to the file's date, the file name and `vi`.
 
 ## 1. Prepare the database
 
@@ -77,6 +138,8 @@ Libraries are imported lazily, so you only need the ones for the backends you us
 
 ## 3. Connect to Postgres and set environment variables
 
+Only the command line needs this section. For workflows 1 and 2, go to section 6.
+
 If Postgres is on a VPS (the usual case), open an SSH tunnel in a separate terminal and leave it running while you ingest:
 
 ```bash
@@ -107,7 +170,7 @@ The tool adds TCP keepalive settings to `PG_DSN` (`keepalives`, `keepalives_idle
 
 If the tunnel drops halfway, reopen it. When the connection is lost during a write, the tool retries 3 times (waiting 10 s, then 20 s). Each step (transcript, OCR, scene log) finishes completely before it opens a Postgres connection, then writes in a single transaction, commits and closes, so no connection is held while OCR or an upload runs for tens of minutes. Steps that were already written stay as they are; to run a missing step, use the `none` flags in section 4.
 
-## 4. Run
+## 4. Run the command line
 
 ```bash
 # Windows or Linux
@@ -122,14 +185,14 @@ python ingest_video.py video.mp4 --asr gemini
 
 Without `--date` the file's modification date is used. Without `--title` the file name is used.
 
-Running the same file again updates the existing row instead of creating a duplicate. You can also re-run a single step:
+Running the same file again updates the existing row instead of creating a duplicate. You can also re-run a single step; add the same `--date`, `--title` and `--language` as before, because every run rewrites them:
 
 ```bash
 python ingest_video.py video.mp4 --asr none --ocr none --visual gemini   # redo only the scene log
 python ingest_video.py video.mp4 --asr none --visual none                # redo only OCR
 ```
 
-## 5. Notable options
+## 5. Command line options
 
 | Option | Default | Notes |
 |---|---|---|
