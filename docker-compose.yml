@@ -5,7 +5,7 @@
 # Local machine:    docker compose up -d                  -> http://localhost:5678
 # VPS with HTTPS:   docker compose --profile https up -d  -> https://N8N_HOST (via Caddy)
 # Postgres and n8n bind to 127.0.0.1 only and are never exposed to the Internet.
-# See "Running on a VPS" in README.md.
+# See docs/vps.md.
 
 services:
   postgres:

@@ -83,7 +83,7 @@ docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d livestream -f /d
 
 ## 2. Install
 
-Install Python 3.10+ and ffmpeg first; the commands for each system are under *What to install first* in the [main README](../README.md#what-to-install-first). Then run the commands for your system in the `extractor` folder.
+Install Python 3.10+ and ffmpeg first; the commands for each system are under *Install the tools* in the [main README](../README.md#1-install-the-tools). Then run the commands for your system in the `extractor` folder.
 
 They also install deno, which yt-dlp uses to run YouTube's JavaScript. If you already have Node.js 22 or newer you can leave `deno` out. The `nodejs` package of Ubuntu 24.04 is version 18, which is too old.
 
@@ -164,7 +164,7 @@ $env:PG_DSN = 'postgresql://livestream_app:PASSWORD@127.0.0.1:5433/livestream'
 
 - `PASSWORD` is `LIVESTREAM_APP_PASSWORD` from the `.env` file on the VPS. If it contains special characters (`@`, `:`, `/`, `#`…) they must be URL-encoded; `@` becomes `%40`, for example.
 - If Postgres runs on this same machine (local docker compose), use port `5432` instead of `5433`. You do not need a tunnel.
-- For other options (Tailscale/WireGuard, an exposed port with an allowlist), see *Running on a VPS* in the main README.
+- For other options (Tailscale/WireGuard, an exposed port with an allowlist), see [Running on a VPS](../docs/vps.md#alternatives-to-the-ssh-tunnel).
 
 The tool adds TCP keepalive settings to `PG_DSN` (`keepalives`, `keepalives_idle=30`, `keepalives_interval=10`, `keepalives_count=3`, `connect_timeout=15`) so a dead connection is detected in about a minute instead of hanging. Parameters you set yourself in `PG_DSN` are left untouched.
 
