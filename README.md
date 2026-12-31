@@ -11,16 +11,7 @@ Every answer carries a `[hh:mm:ss]` timestamp, and for YouTube videos a link tha
 Whisper transcribes the video on your own machine. n8n sends the text, and still frames if you want the picture described, to the AI model you choose, and keeps the results in Postgres.
 
 ## Demo
-
-<!-- DEMO VIDEO: replace the "coming soon" line below with ONE of these.
-     A) Video file: edit this README on github.com and drag the .mp4 here. GitHub inserts a link like
-        https://github.com/user-attachments/assets/xxxxxxxx
-        Keep it alone on its own line, with a blank line above and below, and it shows as a player.
-     B) YouTube: replace VIDEO_ID (twice). Shows the thumbnail, a click opens the video.
-        [![Watch the demo](https://img.youtube.com/vi/VIDEO_ID/hqdefault.jpg)](https://www.youtube.com/watch?v=VIDEO_ID)
--->
-
-*Demo video coming soon.*
+https://github.com/user-attachments/assets/47e39ada-dbe8-476f-a3fd-0a47406ead1c
 
 ## Quick start
 
